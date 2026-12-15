@@ -1,0 +1,19 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Local tools and outputs
+tools/
+out/
+*.pdf
+*.epub
+
+# macOS
+.DS_Store

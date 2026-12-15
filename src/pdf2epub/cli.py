@@ -1,0 +1,168 @@
+"""Command-line entry points.
+
+``pdf2epub input.pdf`` runs every stage in order:
+
+    analyze  -> out/<book>/params.json, analysis.md   (skipped if params.json exists)
+    extract  -> out/<book>/document.json, images/, review.json
+    review   -> out/<book>/review.md                   (cases for overrides.json)
+    build    -> out/<book>/<book>.epub
+    validate -> out/<book>/validation.md
+
+Each stage is also available on its own: ``pdf2epub-analyze``, ``pdf2epub-extract``,
+``pdf2epub-review``, ``pdf2epub-build``, ``pdf2epub-validate``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+from pdf2epub.model import read_json, slugify, write_json
+
+STAGES = ["analyze", "extract", "review", "build", "validate"]
+
+
+class Paths:
+    def __init__(self, pdf: Path, out_root: Path):
+        self.pdf = pdf
+        self.slug = slugify(pdf.stem)
+        self.dir = out_root / self.slug
+        self.params = self.dir / "params.json"
+        self.analysis = self.dir / "analysis.md"
+        self.document = self.dir / "document.json"
+        self.review_json = self.dir / "review.json"
+        self.review_md = self.dir / "review.md"
+        self.overrides = self.dir / "overrides.json"
+        self.epub = self.dir / f"{self.slug}.epub"
+        self.validation = self.dir / "validation.md"
+
+
+def stage_analyze(p: Paths, force: bool = True) -> None:
+    from pdf2epub.analyze import analyze, pdf_fingerprint
+
+    if p.params.exists() and not force:
+        old = read_json(p.params)
+        fingerprint = pdf_fingerprint(p.pdf)
+        if old.get("source_sha256") in (None, fingerprint):
+            if "source_sha256" not in old:  # params.json from an older version: adopt this PDF
+                old["source_sha256"] = fingerprint
+                write_json(p.params, old)
+            print(f"[analyze] reusing {p.params} (use --reanalyze to recompute)")
+            return
+        backup = p.params.with_name("params.json.bak")
+        p.params.replace(backup)
+        print(f"[analyze] the PDF changed since {p.params} was made: recomputing (old file kept as {backup})")
+    params, report = analyze(p.pdf)
+    p.dir.mkdir(parents=True, exist_ok=True)
+    write_json(p.params, params)
+    p.analysis.write_text(report, encoding="utf-8")
+    print(f"[analyze] {p.params}")
+
+
+def stage_extract(p: Paths) -> None:
+    from pdf2epub.extract import extract
+    from pdf2epub.review import load_overrides
+
+    doc, review = extract(p.pdf, read_json(p.params), load_overrides(p.overrides), p.dir)
+    write_json(p.document, doc)
+    write_json(p.review_json, review)
+    n_blocks = sum(len(s["blocks"]) for s in doc["sections"])
+    print(f"[extract] {len(doc['sections'])} sections, {n_blocks} blocks, stats {doc['stats']}")
+
+
+def stage_review(p: Paths) -> int:
+    from pdf2epub.review import load_overrides, pending, render
+
+    cases, overrides = read_json(p.review_json), load_overrides(p.overrides)
+    p.review_md.write_text(render(cases, overrides), encoding="utf-8")
+    todo = len(pending(cases, overrides))
+    print(f"[review] {todo} pending case(s) -> {p.review_md}" + (" (defaults applied)" if todo else ""))
+    return todo
+
+
+def stage_build(p: Paths) -> None:
+    from pdf2epub.epub import build
+
+    build(read_json(p.document), p.dir, p.epub)
+    print(f"[build] {p.epub} ({p.epub.stat().st_size / 1e6:.1f} MB)")
+
+
+def stage_validate(p: Paths) -> bool:
+    from pdf2epub.validate import validate
+
+    ok, report = validate(read_json(p.document), p.epub, p.pdf, read_json(p.params))
+    p.validation.write_text(report, encoding="utf-8")
+    print(f"[validate] {'OK' if ok else 'ERRORS'} -> {p.validation}")
+    return ok
+
+
+def _parser(description: str) -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=description)
+    ap.add_argument("pdf", type=Path, help="input PDF (text-based, not scanned)")
+    ap.add_argument("-o", "--out", type=Path, default=Path("out"), help="output root (default: out/)")
+    return ap
+
+
+def _paths(args: argparse.Namespace) -> Paths:
+    if not args.pdf.is_file():
+        sys.exit(f"error: {args.pdf} not found")
+    return Paths(args.pdf, args.out)
+
+
+def main() -> None:
+    ap = _parser("Convert a text-based PDF into a reflowable EPUB 3.")
+    ap.add_argument("--reanalyze", action="store_true", help="recompute params.json even if it exists")
+    ap.add_argument("--from", dest="start", choices=STAGES, default="analyze", help="start at this stage")
+    ap.add_argument("--no-validate", action="store_true", help="skip the validation stage")
+    args = ap.parse_args()
+    p = _paths(args)
+    from pdf2epub.analyze import ScannedPdfError
+
+    t0 = time.time()
+    stages = STAGES[STAGES.index(args.start):]
+    try:
+        if "analyze" in stages:
+            stage_analyze(p, force=args.reanalyze)
+        if "extract" in stages:
+            stage_extract(p)
+        todo = stage_review(p) if "review" in stages else 0
+        if "build" in stages:
+            stage_build(p)
+        ok = stage_validate(p) if "validate" in stages and not args.no_validate else True
+    except ScannedPdfError as e:
+        sys.exit(f"error: {e}")
+    print(f"done in {time.time() - t0:.1f}s -> {p.epub}")
+    if todo:
+        print(f"note: {todo} review case(s) used defaults; see {p.review_md}")
+    sys.exit(0 if ok else 1)
+
+
+def _single(stage: str) -> None:
+    args = _parser(f"pdf2epub stage: {stage}").parse_args()
+    p = _paths(args)
+    if stage == "analyze":
+        stage_analyze(p)
+    else:
+        globals()[f"stage_{stage}"](p)
+
+
+def analyze_main() -> None:
+    _single("analyze")
+
+
+def extract_main() -> None:
+    _single("extract")
+
+
+def review_main() -> None:
+    _single("review")
+
+
+def build_main() -> None:
+    _single("build")
+
+
+def validate_main() -> None:
+    _single("validate")

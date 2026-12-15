@@ -1,0 +1,48 @@
+# Code style
+
+## Language and tooling
+- Python >= 3.12, managed with `uv` (`uv add`, `uv run`). No global installs.
+- Only runtime dependency: `pymupdf`. Everything else from the standard library
+  (EPUB is written with `zipfile` + string templates).
+- External validator: `tools/epubcheck-*/epubcheck.jar` (Java), not committed.
+
+## Layout
+```
+src/pdf2epub/
+  cli.py        # orchestrator `pdf2epub` + one entry point per stage
+  analyze.py    # stage 1: measure the PDF -> params.json, analysis.md
+  textline.py   # char-level row rebuilding (accents, ligatures, spaces)
+  extract.py    # stage 2: pages -> document.json, images/, review.json
+  review.py     # stage 3: ambiguous cases -> review.md; reads overrides.json
+  epub.py       # stage 4: document.json -> EPUB 3 (reflowable)
+  validate.py   # stage 5: epubcheck + content checks -> validation.md
+  model.py      # run helpers and JSON I/O shared between stages
+out/<book>/     # generated artifacts; overrides.json holds model/hand decisions
+```
+
+## Conventions
+- Code, comments, docs and commits in English.
+- Type hints on public functions; `@dataclass` for data passed between stages.
+- Module-level functions over classes unless state is needed.
+- Names: `snake_case` functions/vars, `PascalCase` classes, `UPPER_CASE` constants.
+- Book-dependent thresholds live in `params.json` (produced by `analyze`,
+  editable by hand or by the model). Only glyph-level ratios that hold for any
+  PDF are constants (e.g. `textline.WORD_GAP`).
+- Decisions the script cannot take (ambiguous line-end hyphens) go to
+  `review.md`; the model/user answers in `overrides.json`. Never hard-code
+  book-specific fixes in the code.
+- Text rows come from `textline.document_rows()`, computed once per process and
+  shared by analyze/extract/validate: treat them as read-only (copy runs with
+  `model.copy_runs` before editing).
+- Stages communicate through JSON files in `out/<book>/` so each stage can be
+  re-run and inspected independently.
+- Fail fast with a clear message (e.g. scanned PDFs are rejected).
+
+## Run / test
+```
+uv run pdf2epub "<file>.pdf"                 # all stages (reuses params.json)
+uv run pdf2epub "<file>.pdf" --reanalyze     # recompute params.json
+uv run pdf2epub "<file>.pdf" --from extract  # start at a given stage
+uv run pdf2epub-analyze|extract|review|build|validate "<file>.pdf"
+```
+Validation runs `tools/epubcheck-*/epubcheck.jar` automatically when present.

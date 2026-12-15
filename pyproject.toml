@@ -1,0 +1,23 @@
+[project]
+name = "pdf2epub"
+version = "0.1.0"
+description = "Convert text-based PDFs into reflowable EPUB 3 files"
+authors = [
+    { name = "Patricio Palma", email = "patriciop@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pymupdf>=2.1",
+]
+
+[project.scripts]
+pdf2epub = "pdf2epub.cli:main"
+pdf2epub-analyze = "pdf2epub.cli:analyze_main"
+pdf2epub-extract = "pdf2epub.cli:extract_main"
+pdf2epub-review = "pdf2epub.cli:review_main"
+pdf2epub-build = "pdf2epub.cli:build_main"
+pdf2epub-validate = "pdf2epub.cli:validate_main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
