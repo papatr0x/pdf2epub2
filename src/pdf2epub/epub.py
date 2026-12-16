@@ -23,7 +23,7 @@ CSS = """\
 @namespace epub "http://www.idpf.org/2007/ops";
 body { margin: 0 4%; line-height: 1.45; }
 h1 { text-align: center; font-weight: normal; margin: 2.5em 0 1.5em; font-size: 1.6em; line-height: 1.2; }
-h1 .chapnum { display: block; font-size: 1.8em; margin-bottom: 0.3em; }
+h1 .chapnum { font-size: inherit; }
 h2 { text-align: center; font-weight: normal; font-size: 1em; margin: 1.8em 0 0.8em; }
 p { margin: 0; text-indent: 1.2em; text-align: justify; }
 h1 + p, h2 + p, p.noindent, figure + p { text-indent: 0; }
@@ -32,12 +32,31 @@ h2 .sc, h2 { font-variant: small-caps; letter-spacing: 0.04em; }
 blockquote { margin: 0.8em 2em; font-size: 0.92em; }
 blockquote p { text-indent: 0; text-align: left; }
 p.small { font-size: 0.92em; text-indent: 0; text-align: left; margin-top: 0.3em; }
+p.item { text-indent: -1.1em; padding-left: 1.1em; text-align: left; margin: 0.3em 0; }
+p.attrib { text-indent: 0; text-align: right; }
+p.signature { text-indent: 0; text-align: right; margin: 1.2em 0; }
+table.data { border-collapse: collapse; margin: 1em auto; border-top: 1px solid; border-bottom: 1px solid; }
+table.data th { font-weight: normal; }
+table.data td, table.data th { padding: 0.1em 0.6em; text-align: left; vertical-align: baseline; }
+table.data .r { text-align: right; }
+table.data tr.headend th { border-bottom: 1px solid; }
+table.data tr.rule td { border-top: 1px solid; }
+p.eq { text-indent: 0; text-align: center; margin: 0.8em 0; }
+div.index p { text-indent: -1.5em; padding-left: 1.5em; margin: 0; text-align: left; font-size: 0.9em; }
+div.index p.ix1 { padding-left: 2.5em; }
+div.index p.ix2 { padding-left: 3.5em; }
+div.index p.gap { margin-top: 0.9em; }
+p.eq .eqno { float: right; margin-left: 1em; }
+p.eq img { max-width: 100%; height: auto; vertical-align: middle; }
+div.box { border: 1px solid; padding: 0.4em 0.7em; margin: 1em 0; }
+div.box p:first-child { text-indent: 0; }
 p.biblio { font-size: 0.92em; text-indent: -1.5em; padding-left: 1.5em; text-align: left; margin-top: 0.25em; }
 figure { margin: 1.2em 0; text-align: center; page-break-inside: avoid; break-inside: avoid; }
 figure img { max-width: 100%; max-height: 90vh; height: auto; }
 figcaption { font-size: 0.85em; margin-top: 0.4em; text-align: left; }
 a.noteref { text-decoration: none; }
-sup { font-size: 0.7em; line-height: 0; }
+sup, sub { font-size: 0.7em; line-height: 0; }
+em.ic { padding-right: 0.1em; }
 section.footnotes { margin-top: 2em; border-top: 1px solid #888; padding-top: 0.5em; font-size: 0.85em; }
 aside.footnote p { text-indent: 0; margin: 0.4em 0; text-align: left; }
 .titlepage { text-align: center; margin-top: 25%; }
@@ -52,7 +71,14 @@ nav#toc > ol > li { margin: 0.6em 0; }
 nav#toc ol ol { padding-left: 1.5em; font-size: 0.9em; }
 nav#toc ol ol li { margin: 0.2em 0; }
 nav#toc a { text-decoration: none; }
+nav#toc > ol > li.gap { margin-top: 1.4em; }
 nav[epub|type~="landmarks"] { display: none; }
+section.front { margin-top: 15%; }
+section.front .fm { text-indent: 0; text-align: left; margin: 0 0 0.6em; line-height: 1.25; }
+section.front h1.fm { margin: 0 0 0.4em; font-weight: inherit; }
+section.front .fm.c { text-align: center; }
+section.front hr { border: 0; border-top: 0.25em solid; margin: 1.2em 0 1.6em; }
+section.front img { max-width: 100%; height: auto; }
 """
 
 XHTML = """<?xml version="1.0" encoding="utf-8"?>
@@ -78,11 +104,75 @@ def toc_title(text: str) -> str:
     return " ".join(w if (k and w in SMALL_WORDS) else w[:1].upper() + w[1:] for k, w in enumerate(words))
 
 
+MATH_VAR_END = re.compile(r"(?<![A-Za-z])[A-Za-z]$")  # a run ending in a one-letter variable
+FN_SPACE = re.compile(r"(?<![A-Za-z])([A-Za-z]) \(")  # "f (x)": the gap TeX leaves before an argument
+
+
+def page_id(label: str) -> str:
+    return f"page-{label}"
+
+
+def pagebreak_html(label: str) -> str:
+    """Where printed page `label` starts (EPUB page navigation)."""
+    n = escape(label)
+    return f'<span epub:type="pagebreak" role="doc-pagebreak" id="{page_id(label)}" aria-label="{n}"></span>'
+
+
+# the page numbers that end an index entry: "14–18", "9, 11–13", "ix"
+LOCATORS = re.compile(r"(?<=\s)((?:\d+|[ivx]+)(?:–\d+)?(?:, (?:\d+|[ivx]+)(?:–\d+)?)*)\s*$")
+LOCATOR = re.compile(r"(\d+|[ivx]+)(–\d+)?")
+
+
+def link_locators(html: str, pages: dict[str, str], missing: list[str] | None = None) -> str:
+    """Turn the page numbers ending an index entry into links (a range links to its start)."""
+    m = LOCATORS.search(html)
+    if not m or "<" in m.group(1):
+        return html
+
+    def link(t: re.Match) -> str:
+        href = pages.get(t.group(1))
+        if href is None:
+            if missing is not None:
+                missing.append(t.group(0))
+            return t.group(0)
+        return f'<a href="{href}">{t.group(0)}</a>'
+
+    return html[:m.start(1)] + LOCATOR.sub(link, m.group(1)) + html[m.end(1):]
+
+
+def page_targets(doc: dict, hrefs: dict[str, str]) -> dict[str, str]:
+    """label -> "text/sNN.xhtml#page-label" for every page marker in reading order."""
+    out: dict[str, str] = {}
+    for sec in doc["sections"]:
+        href = hrefs[sec["id"]]
+        for b in sec["blocks"]:
+            labels = [b["n"]] if b["t"] == "pb" else [r["n"] for r in b.get("runs", []) if r["s"] == "pb"]
+            for lb in labels:
+                out.setdefault(lb, f"{href}#{page_id(lb)}")
+    return out
+
+
 def runs_html(runs: list[Run], sec_id: str = "") -> str:
     out = []
-    for r in runs:
-        t = escape(r["t"], quote=False)
+    for k, r in enumerate(runs):
+        t = r["t"]
+        prev_t = runs[k - 1]["t"] if k else ""
+        # math variables are short italic runs ("f", "f (m"), unlike italic titles or phrases
+        if MATH_VAR_END.search(prev_t) and runs[k - 1]["s"] == "i" and len(prev_t.strip()) <= 3 \
+                and t.startswith(" ("):
+            t = "\u202f" + t[1:]  # keep "f (x)" on one line, with a narrow gap
+        if r["s"] == "i" and len(t.strip()) <= 8:
+            t = FN_SPACE.sub("\\1\u202f(", t)
+        t = escape(t, quote=False)
         s = r["s"]
+        nxt = runs[k + 1] if k + 1 < len(runs) else None
+        if s == "i" and nxt is not None and nxt["s"] != "i" and MATH_VAR_END.search(r["t"]) \
+                and len(r["t"].strip()) <= 3:
+            out.append(f'<em class="ic">{t}</em>')  # italic correction before upright text
+            continue
+        if s == "pb":
+            out.append(pagebreak_html(r["n"]))
+            continue
         if s == "ref":
             nid = escape(r.get("id", r["t"]))
             out.append(f'<sup><a class="noteref" epub:type="noteref" role="doc-noteref" '
@@ -93,34 +183,89 @@ def runs_html(runs: list[Run], sec_id: str = "") -> str:
             out.append(f"<strong>{t}</strong>")
         elif s == "sc":
             out.append(f'<span class="sc">{t}</span>')
-        elif s == "sup":
-            out.append(f"<sup>{t}</sup>")
+        elif s in ("sup", "sub"):
+            out.append(f"<{s}>{t}</{s}>")
         else:
             out.append(t)
     return "".join(out)
 
 
-def section_html(sec: dict) -> str:
+FRONT_TYPES = {"title": "titlepage", "copyright": "copyright-page", "dedication": "dedication"}
+
+
+def front_html(fp: dict) -> str:
+    """A front page (title, copyright, dedication) keeping its relative type sizes."""
+    parts: list[str] = []
+    texts = [it for it in fp["items"] if it["t"] == "text"]
+    top = max((it["scale"] for it in texts), default=0)
+    for it in fp["items"]:
+        if it["t"] == "hr":
+            parts.append("<hr/>")
+        elif it["t"] == "img":
+            parts.append(f'<p class="fm"><img src="../{escape(it["src"])}" alt="" '
+                         f'style="width: {it["width_em"]}em"/></p>')
+        else:
+            html = runs_html(it["runs"]).replace("\n", "<br/>")
+            tag = "h1" if fp["role"] == "title" and it["scale"] == top else "p"
+            style = f'font-size: {it["scale"]}em'
+            if "space" in it:  # copyright blocks: keep the PDF's spacing between them
+                style += f'; margin: {it["space"]}em 0 0'
+            parts.append(f'<{tag} class="fm" style="{style}">{html}</{tag}>')
+            if tag == "h1":
+                top = -1  # only the first group of the largest size
+    kind = FRONT_TYPES[fp["role"]]
+    return f'<section class="front" epub:type="{kind}">\n' + "\n".join(parts) + "\n</section>"
+
+
+def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
     sid = sec["id"]
     parts: list[str] = []
     in_quote = False
     fig_ids: set[str] = set()
+    box = None
+    in_index = False
     for b in sec["blocks"]:
-        is_quote = b["t"] == "p" and b.get("cls") == "quote"
-        if in_quote and not is_quote:
+        if b["t"] == "pb":  # a page starts here: mark it inside whatever is open
+            parts.append(pagebreak_html(b["n"]))
+            continue
+        if in_index != (b["t"] == "ix"):  # index entries, one column: paginated readers balance CSS columns over the whole index, not per page
+            parts.append('<div class="index">' if not in_index else "</div>")
+            in_index = not in_index
+        is_quote = b["t"] == "p" and b.get("cls") in ("quote", "attrib")
+        if in_quote and (not is_quote or b.get("box") != box):
             parts.append("</blockquote>")
+            in_quote = False
+        if b.get("box") != box:
+            if box:
+                parts.append("</div>")
+            box = b.get("box")
+            if box:
+                parts.append('<div class="box">')
         if is_quote and not in_quote:
             parts.append("<blockquote>")
         in_quote = is_quote
         if b["t"] == "h1":
-            label = f'<span class="chapnum">{escape(b["label"])}</span> ' if b.get("label") else ""
+            label = f'<span class="chapnum">{escape(b["label"])}.</span> ' if b.get("label") else ""
             parts.append(f'<h1 id="{sid}">{label}{runs_html(b["runs"], sid)}</h1>')
         elif b["t"] == "h2":
             parts.append(f'<h2 id="{b["id"]}">{runs_html(b["runs"], sid)}</h2>')
         elif b["t"] == "p":
             cls = b.get("cls")
             attr = f' class="{cls}"' if cls and cls != "quote" else ""
-            parts.append(f"<p{attr}>{runs_html(b['runs'], sid)}</p>")
+            tag = f'<span class="eqno">{escape(b["tag"])}</span>' if b.get("tag") else ""
+            parts.append(f"<p{attr}>{runs_html(b['runs'], sid)}{tag}</p>".replace("\n", "<br/>"))
+        elif b["t"] == "table":
+            parts.append(table_html(b, sid))
+        elif b["t"] == "ix":
+            cls = f'ix{b["level"]}' + (" gap" if b.get("gap") else "")
+            html = runs_html(b["runs"], sid)
+            if pages is not None:  # links go from the text file to the page's own file
+                html = link_locators(html, {k: "../" + v for k, v in pages.items()})
+            parts.append(f'<p class="{cls}">{html}</p>')
+        elif b["t"] == "eq":
+            im = b["img"]
+            parts.append(f'<p class="eq"><img src="../{escape(im["src"])}" alt="{escape(b["alt"])}" '
+                         f'style="width: {im["width_em"]}em"/></p>')
         elif b["t"] == "fig":
             alt = escape(plain(b["caption"]) or "Figure")
             imgs = "".join(f'<img src="../{escape(im["src"])}" alt="{alt}"/>' for im in b["images"])
@@ -135,6 +280,10 @@ def section_html(sec: dict) -> str:
             parts.append(f"<figure{fid}>{imgs}{cap}</figure>")
     if in_quote:
         parts.append("</blockquote>")
+    if box:
+        parts.append("</div>")
+    if in_index:
+        parts.append("</div>")
     if sec["notes"]:
         parts.append('<section class="footnotes" epub:type="footnotes" role="doc-endnotes">')
         for n in sec["notes"]:
@@ -191,31 +340,47 @@ def build(doc: dict, out_dir: Path, epub_path: Path) -> Path:
     if cover:
         files["OEBPS/text/cover.xhtml"] = _cover_page(cover, lang, title)
         spine.append(("cover", "text/cover.xhtml"))
-    title_body = (f'<div class="titlepage"><h1>{escape(title)}</h1>'
-                  f'<p class="author">{escape(meta.get("author", ""))}</p></div>')
+    front = doc.get("front", [])
+    title_fp = next((fp for fp in front if fp["role"] == "title"), None)
+    if title_fp:
+        title_body = front_html(title_fp)
+    else:
+        title_body = (f'<div class="titlepage"><h1>{escape(title)}</h1>'
+                      f'<p class="author">{escape(meta.get("author", ""))}</p></div>')
     sections = doc["sections"]
+    hrefs = {sec["id"]: f"text/{sec['id']}.xhtml" for sec in sections}
     if sections and not any(b["t"] == "h1" for b in sections[0]["blocks"]):
-        title_body += "\n" + section_html(sections[0])  # front matter (e.g. a map) goes after the title
+        hrefs[sections[0]["id"]] = "text/title.xhtml"
+    pages = page_targets(doc, hrefs)
+    if sections and not any(b["t"] == "h1" for b in sections[0]["blocks"]):
+        title_body += "\n" + section_html(sections[0], pages)  # front matter (e.g. a map) goes after the title
         sections = sections[1:]
     files["OEBPS/text/title.xhtml"] = XHTML.format(lang=lang, title=escape(title), body_attr="", body=title_body)
     spine.append(("title", "text/title.xhtml"))
+    for k, fp in enumerate(fp for fp in front if fp is not title_fp):
+        href = f"text/front{k + 1}.xhtml"
+        files[f"OEBPS/{href}"] = XHTML.format(lang=lang, title=escape(title), body_attr=' epub:type="frontmatter"',
+                                              body=front_html(fp))
+        spine.append((f"fm{k + 1}", href))
 
     for sec in sections:
         href = f"text/{sec['id']}.xhtml"
         name = (sec["title"] if sec.get("label") else toc_title(sec["title"])) or "Untitled"
         label = f"{sec['label']}. {name}" if sec.get("label") else name
         files[f"OEBPS/{href}"] = XHTML.format(lang=lang, title=escape(label), body_attr=' epub:type="bodymatter"',
-                                              body=section_html(sec))
+                                              body=section_html(sec, pages))
         spine.append((sec["id"], href))
         subs = [(f"{href}#{b['id']}", plain(b["runs"]).strip()) for b in sec["blocks"] if b["t"] == "h2"]
         toc.append((f"{href}#{sec['id']}", label, subs))
 
-    images = sorted({im["src"] for s in doc["sections"] for b in s["blocks"] if b["t"] == "fig" for im in b["images"]})
+    images = sorted({im["src"] for s in doc["sections"] for b in s["blocks"] if b["t"] == "fig" for im in b["images"]}
+                    | {b["img"]["src"] for s in doc["sections"] for b in s["blocks"] if b["t"] == "eq"})
     cover_src = cover["src"] if cover else None
     if cover_src:
         images.append(cover_src)
+    images += [it["src"] for fp in front for it in fp["items"] if it["t"] == "img"]
 
-    files["OEBPS/nav.xhtml"] = _nav(toc, lang, title, has_cover=bool(cover))
+    files["OEBPS/nav.xhtml"] = _nav(toc, lang, title, has_cover=bool(cover), pages=pages)
     files["OEBPS/toc.ncx"] = _ncx(toc, book_id, title)
     files["OEBPS/content.opf"] = _opf(meta, book_id, modified, spine, images, cover_src)
     files["META-INF/container.xml"] = (
@@ -264,13 +429,15 @@ def _opf(meta: dict, book_id: str, modified: str, spine: list[tuple[str, str]],
         iid = "cover-img" if src == cover else f"img{k:03d}"
         items.append(f'<item id="{iid}" href="{escape(src)}" media-type="{_media_type(src)}"{props}/>')
     refs = []
-    for sid, _ in spine:
+    last_front = max(k for k, (sid, _) in enumerate(spine) if sid == "title" or sid.startswith("fm"))
+    for k, (sid, _) in enumerate(spine):
         refs.append(f'<itemref idref="x-{sid}"/>')
-        if sid == "title":
-            refs.append('<itemref idref="nav"/>')  # visible table of contents after the title page
+        if k == last_front:
+            refs.append('<itemref idref="nav"/>')  # visible table of contents after the front matter
     itemrefs = "\n".join(refs)
     cover_meta = '<meta name="cover" content="cover-img"/>' if cover else ""
-    first_text = next((href for sid, href in spine if sid not in ("cover", "title")), "nav.xhtml")
+    first_text = next((href for sid, href in spine if sid not in ("cover", "title") and not sid.startswith("fm")),
+                      "nav.xhtml")
     guide = [f'<reference type="toc" title="Contents" href="nav.xhtml"/>',
              f'<reference type="text" title="Start" href="{first_text}"/>']
     if cover:
@@ -298,13 +465,17 @@ def _opf(meta: dict, book_id: str, modified: str, spine: list[tuple[str, str]],
 """
 
 
-def _nav(toc: list, lang: str, title: str, has_cover: bool) -> str:
+def _nav(toc: list, lang: str, title: str, has_cover: bool, pages: dict[str, str] | None = None) -> str:
     lis = []
+    prev_numbered = None
     for href, label, subs in toc:
         sub = ""
         if subs:
             sub = "<ol>" + "".join(f'<li><a href="{h}">{escape(t)}</a></li>' for h, t in subs) + "</ol>"
-        lis.append(f'<li><a href="{href}">{escape(label)}</a>{sub}</li>')
+        numbered = bool(re.match(r"\d+\. ", label))
+        gap = ' class="gap"' if prev_numbered is not None and numbered != prev_numbered else ""
+        prev_numbered = numbered
+        lis.append(f'<li{gap}><a href="{href}">{escape(label)}</a>{sub}</li>')
     body = (f'<nav epub:type="toc" role="doc-toc" id="toc"><h1>Contents</h1><ol>{"".join(lis)}</ol></nav>\n'
             f'<nav epub:type="landmarks" hidden=""><h2>Landmarks</h2><ol>'
             + ('<li><a epub:type="cover" href="text/cover.xhtml">Cover</a></li>' if has_cover else "")
@@ -312,6 +483,10 @@ def _nav(toc: list, lang: str, title: str, has_cover: bool) -> str:
             '<li><a epub:type="toc" href="nav.xhtml#toc">Contents</a></li>'
             f'<li><a epub:type="bodymatter" href="{toc[0][0] if toc else "text/title.xhtml"}">Start</a></li>'
             "</ol></nav>")
+    if pages:  # printed page numbers, for "go to page" and citations
+        body += ('\n<nav epub:type="page-list" role="doc-pagelist" hidden=""><h2>Pages</h2><ol>'
+                 + "".join(f'<li><a href="{escape(h)}">{escape(lb)}</a></li>' for lb, h in pages.items())
+                 + "</ol></nav>")
     return XHTML.format(lang=lang, title=escape(title), body_attr="", body=body).replace("../css/", "css/")
 
 
@@ -335,9 +510,24 @@ def _ncx(toc: list, book_id: str, title: str) -> str:
 """
 
 
+def table_html(b: dict, sid: str) -> str:
+    rows = b["rows"]
+    last_head = max((k for k, r in enumerate(rows) if r.get("head")), default=-1)
+    out = ['<table class="data">']
+    for k, r in enumerate(rows):
+        tag = "th" if r.get("head") else "td"
+        cls = "headend" if k == last_head else ("rule" if r.get("rule") else "")
+        cells = "\n".join(f'<{tag}{" class=\"r\"" if a == "r" else ""}>{runs_html(c, sid)}</{tag}>'
+                           for c, a in zip(r["cells"], b["align"]))
+        out.append(f'<tr{f" class=\"{cls}\"" if cls else ""}>\n{cells}\n</tr>')
+    out.append("</table>")
+    return "\n".join(out)
+
+
 def epub_text(epub_path: Path) -> str:
     """Plain text of all XHTML documents (used by validation)."""
     with zipfile.ZipFile(epub_path) as z:
         html = " ".join(z.read(n).decode() for n in z.namelist() if n.startswith("OEBPS/text/"))
-    html = re.sub(r"</?(em|strong|span|sup|a)\b[^>]*>", "", html)  # inline tags never split words
+    html = re.sub(r'<img [^>]*alt="([^"]*)"[^>]*>', r" \1 ", html)  # equation images carry their text
+    html = re.sub(r"</?(em|strong|span|sup|sub|a)\b[^>]*>", "", html)  # inline tags never split words
     return re.sub(r"<[^>]+>", " ", html)

@@ -5,7 +5,7 @@
     analyze  -> out/<book>/params.json, analysis.md   (skipped if params.json exists)
     extract  -> out/<book>/document.json, images/, review.json
     review   -> out/<book>/review.md                   (cases for overrides.json)
-    build    -> out/<book>/<book>.epub
+    build    -> <input>.epub (next to the PDF)
     validate -> out/<book>/validation.md
 
 Each stage is also available on its own: ``pdf2epub-analyze``, ``pdf2epub-extract``,
@@ -35,7 +35,7 @@ class Paths:
         self.review_json = self.dir / "review.json"
         self.review_md = self.dir / "review.md"
         self.overrides = self.dir / "overrides.json"
-        self.epub = self.dir / f"{self.slug}.epub"
+        self.epub = pdf.with_suffix(".epub")  # next to the input PDF
         self.validation = self.dir / "validation.md"
 
 
@@ -101,7 +101,7 @@ def stage_validate(p: Paths) -> bool:
 def _parser(description: str) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=description)
     ap.add_argument("pdf", type=Path, help="input PDF (text-based, not scanned)")
-    ap.add_argument("-o", "--out", type=Path, default=Path("out"), help="output root (default: out/)")
+    ap.add_argument("-o", "--out", type=Path, default=Path("out"), help="root for working files (default: out/); the EPUB goes next to the PDF")
     return ap
 
 

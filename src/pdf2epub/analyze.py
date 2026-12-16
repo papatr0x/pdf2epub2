@@ -14,10 +14,14 @@ from pathlib import Path
 
 import pymupdf
 
+from pdf2epub import frontmatter
 from pdf2epub.textline import Row, document_rows
+from pdf2epub.vector import figure_regions
 
 CAPTION_WORDS = ["Illustration", "Figure", "Fig.", "Map", "Plate", "Table", "Chart",
                  "Ilustración", "Figura", "Mapa", "Lámina", "Tabla", "Abbildung", "Karte"]
+JUNK_TITLE = re.compile(r"\.(pdf|docx?|indd|tex)$|^[\d\s_-]+$|^untitled|^microsoft word", re.I)
+VECTOR_MIN_SEGMENTS = 3  # line segments a drawing needs to count as a figure
 STOPWORDS = {
     "en": {"the", "and", "of", "to", "in", "was", "that", "with"},
     "es": {"el", "la", "de", "que", "y", "los", "las", "con"},
@@ -68,9 +72,14 @@ def analyze(pdf_path: Path) -> tuple[dict, str]:
 
     note_size, marker_size = _footnote_sizes(horiz, body_size)
     caption_regex, caption_counts = _caption_regex([(i, r) for i, rows in pages for r in rows])
-    vector_pages = [i for i, p in enumerate(doc) if len(_figure_drawings(p)) >= 10]
+    vector_pages = [i for (i, rows), p in zip(pages, doc) if figure_regions(p, rows, VECTOR_MIN_SEGMENTS)]
     cover = _cover_page(doc, pages)
     meta = _metadata(doc, pdf_path, body)
+    heading_min = round(body_size * 1.25, 1)
+    front = frontmatter.detect(pages, body_size, body_font, heading_min, cover)
+    title_page = next((int(p) for p, role in front.items() if role == "title"), None)
+    if title_page is not None:
+        meta["title"] = frontmatter.refine_title(meta["title"], pages[title_page][1])
 
     params = {
         "source": str(pdf_path),
@@ -89,12 +98,13 @@ def analyze(pdf_path: Path) -> tuple[dict, str]:
         "boilerplate_styles": boilerplate_styles,
         "note_size": note_size,
         "note_marker_max_size": marker_size,
-        "heading_min_size": round(body_size * 1.25, 1),
+        "heading_min_size": heading_min,
         "chapter_number_min_size": round(body_size * 2, 1),
         "caption_regex": caption_regex,
         "cover_page": cover,
+        "front_matter": front,
         "vector_figure_pages": vector_pages,
-        "vector_min_drawings": 10,
+        "vector_min_segments": VECTOR_MIN_SEGMENTS,
         "raster_min_size": 40,
         "image_dpi": 200,
         "hyphen_suffixes": HYPHEN_SUFFIXES.get(meta["language"], []),
@@ -215,11 +225,6 @@ def _caption_regex(horiz: list[tuple[int, Row]]) -> tuple[str, Counter]:
     return r"^(" + "|".join(re.escape(w) for w in words) + r")\s+\d+[a-z]?\.", counts
 
 
-def _figure_drawings(page: pymupdf.Page) -> list:
-    area = abs(page.rect)
-    return [d for d in page.get_drawings() if abs(d["rect"]) < 0.9 * area]
-
-
 def _cover_page(doc: pymupdf.Document, pages: list[tuple[int, list[Row]]]) -> int | None:
     for i in range(min(3, doc.page_count)):
         page = doc[i]
@@ -232,10 +237,12 @@ def _cover_page(doc: pymupdf.Document, pages: list[tuple[int, list[Row]]]) -> in
 
 def _metadata(doc: pymupdf.Document, pdf_path: Path, body: list[tuple[int, Row]]) -> dict:
     title, author = doc.metadata.get("title") or "", doc.metadata.get("author") or ""
-    if not title:
-        parts = pdf_path.stem.split(" -- ")
-        title = parts[0].strip()
-        author = author or (parts[1].strip() if len(parts) > 1 else "")
+    if JUNK_TITLE.search(title):  # e.g. "0199205612.pdf", "Microsoft Word - draft"
+        title = ""
+    # "Title -- Author.pdf"; " _ " stands for a ":" that file systems disallow
+    parts = [p.strip().replace(" _ ", ": ") for p in pdf_path.stem.split(" -- ")]
+    title = title or parts[0]
+    author = author or (parts[1] if len(parts) > 1 else "Unknown")
     words = Counter(w.lower() for _, r in body[:2000] for w in re.findall(r"[^\W\d_]+", r.text))
     lang = max(STOPWORDS, key=lambda k: sum(words[w] for w in STOPWORDS[k]))
     return {"title": title, "author": author, "language": lang}
@@ -255,6 +262,7 @@ def _report(params: dict, sizes: Counter, captions: Counter, n_rows: int) -> str
         f"- Footnotes: text {params['note_size']}pt, marker <= {params['note_marker_max_size']}pt",
         f"- Captions: {dict(captions)} -> `{params['caption_regex']}`",
         f"- Cover page: {params['cover_page']}",
+        f"- Front matter (page: role): {params['front_matter'] or 'none'}",
         f"- Vector figure pages (rasterized): {params['vector_figure_pages']}",
         "- Boilerplate removed:",
         *[f"  - `{p}`" for p in params["boilerplate"]],

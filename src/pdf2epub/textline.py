@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import statistics
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -29,10 +30,13 @@ DOTLESS = {"ı": "i", "ȷ": "j"}
 LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"})
 SMALL_CAPS_FONT = re.compile(r"(SC|SmallCaps|-Caps)$|SC[-_]|SmCp", re.IGNORECASE)
 
+SCRIPT_SHIFT = 0.1  # baseline shift (fraction of glyph size) that means sup/sub
+MATH_SYMBOLS = set("()[]{}=+−×÷≥≤<>/|·±∓≠≈→⇒∑∏∫√")
 WORD_GAP = 0.1  # glyph gap (fraction of font size) that means a missing word space
 FLAG_SUPERSCRIPT = 1
 FLAG_ITALIC = 2
 FLAG_BOLD = 16
+FLAG_SUBSCRIPT = 1 << 20  # ours, not MuPDF's: set by _script_shifts
 
 
 @dataclass
@@ -45,11 +49,14 @@ class Char:
     size: float
     font: str
     flags: int
+    base: float = 0.0  # baseline y (origin), meaningful for horizontal rows
 
     @property
     def style(self) -> str:
         if self.flags & FLAG_SUPERSCRIPT:
             return "sup"
+        if self.flags & FLAG_SUBSCRIPT:
+            return "sub"
         if self.flags & FLAG_BOLD or "Bold" in self.font:
             return "b"
         if self.flags & FLAG_ITALIC or "Italic" in self.font or "Oblique" in self.font:
@@ -144,7 +151,7 @@ def page_rows(page: pymupdf.Page) -> list[Row]:
     for block in raw["blocks"]:
         for line in block.get("lines", []):
             chars = [
-                Char(ch["c"], *ch["bbox"], span["size"], span["font"], span["flags"])
+                Char(ch["c"], *ch["bbox"], span["size"], span["font"], span["flags"], ch["origin"][1])
                 for span in line["spans"]
                 for ch in span["chars"]
             ]
@@ -154,10 +161,47 @@ def page_rows(page: pymupdf.Page) -> list[Row]:
                 lines.append(Row(chars, direction))
     rows = _merge_same_baseline([r for r in lines if r.horizontal]) + [r for r in lines if not r.horizontal]
     for row in rows:
+        if row.horizontal:
+            row.chars = _implicit_spaces(row.chars)
+            _script_shifts(row)
         row.letterspaced = _fix_letterspacing(row)
         row.runs = _build_runs(row.chars)
     rows.sort(key=lambda r: (round(r.y0), r.x0))
     return rows
+
+
+def _implicit_spaces(chars: list[Char]) -> list[Char]:
+    """Typeset math spaces its symbols by position only ("f(3) ≥ f(f(2)) + 1" has no
+    space characters): turn a clear gap between two glyphs into a space."""
+    out: list[Char] = []
+    for c in chars:
+        if out and not c.c.isspace() and not out[-1].c.isspace() \
+                and c.x0 - out[-1].x1 > 0.2 * max(c.size, out[-1].size):
+            last = out[-1]
+            out.append(replace(last, c=" ", x0=last.x1, x1=c.x0, flags=last.flags & ~FLAG_SUPERSCRIPT))
+        out.append(c)
+    return out
+
+
+def _script_shifts(row: Row) -> None:
+    """Set superscript/subscript flags from geometry: a glyph smaller than the row's text
+    whose baseline sits above (sup) or below (sub) the row baseline. MuPDF's own flag is
+    unreliable in math (it marks full-size operators) and never marks subscripts."""
+    main = [c for c in row.chars if not c.c.isspace() and c.size >= 0.9 * row.size]
+    if not main:
+        return
+    ref = statistics.median(c.base for c in main)
+    chars = []
+    for c in row.chars:
+        flags = c.flags & ~(FLAG_SUPERSCRIPT | FLAG_SUBSCRIPT)
+        if not c.c.isspace() and c.size < 0.9 * row.size:
+            shift = ref - c.base
+            if shift > SCRIPT_SHIFT * c.size:
+                flags |= FLAG_SUPERSCRIPT
+            elif shift < -SCRIPT_SHIFT * c.size:
+                flags |= FLAG_SUBSCRIPT
+        chars.append(c if flags == c.flags else replace(c, flags=flags))
+    row.chars = chars
 
 
 def _span(c: Char, direction: tuple[float, float]) -> tuple[float, float]:
@@ -211,27 +255,89 @@ def _drop_fake_spaces(chars: list[Char], direction: tuple[float, float]) -> list
 
 
 def _merge_same_baseline(rows: list[Row]) -> list[Row]:
+    """Join pieces of one visual line that the PDF split into separate lines.
+
+    Pieces match when their bbox centres or their baselines agree (a superscript makes a
+    piece taller, so its centre moves while its baseline does not). A lone radical sign
+    sits above its line and joins the line it overlaps. Pieces may interleave
+    horizontally (e.g. "side length √2" split around the radical); their characters are
+    merged in reading order as long as none overlap.
+    """
     rows = sorted(rows, key=lambda r: ((r.y0 + r.y1) / 2, r.x0))
     merged: list[Row] = []
     for row in rows:
-        yc = (row.y0 + row.y1) / 2
-        target = next(
-            (m for m in reversed(merged[-4:])
-             if abs((m.y0 + m.y1) / 2 - yc) < 0.35 * max(m.size, row.size)
-             and (row.x0 >= m.x1 - 0.5 or row.x1 <= m.x0 + 0.5)),
-            None,
-        )
+        target = next((m for m in reversed(merged[-4:]) if _same_line(m, row)), None)
         if target is None:
             merged.append(row)
             continue
-        left, right = (target, row) if row.x0 >= target.x1 - 0.5 else (row, target)
+        target.chars = _join_chars(target, row)
+    # a radical may have been compared before its line was whole: attach the leftovers
+    for rad in [m for m in merged if _radical_only(m)]:
+        line = next((m for m in merged if m is not rad and not _radical_only(m) and _same_line(m, rad)), None)
+        if line is not None:
+            line.chars = _join_chars(line, rad)
+            merged.remove(rad)
+    return merged
+
+
+def _same_line(m: Row, row: Row) -> bool:
+    size = max(m.size, row.size)
+    if size >= 1.3 * min(m.size, row.size):  # not a big chapter number
+        return False
+    if _radical_only(m) or _radical_only(row):
+        rad, line = (m, row) if _radical_only(m) else (row, m)
+        return _radicand(rad, line)
+    else:
+        aligned = (abs((m.y0 + m.y1) / 2 - (row.y0 + row.y1) / 2) < 0.35 * size
+                   or abs(_baseline(m) - _baseline(row)) < 0.15 * size)
+    if not aligned:
+        return False
+    if row.x0 >= m.x1 - 0.5 or row.x1 <= m.x0 + 0.5:
+        return True
+    ink = lambda r: [c for c in r.chars if not c.c.isspace()]  # noqa: E731
+    return not any(min(a.x1, b.x1) - max(a.x0, b.x0) > 0.3 * min(a.x1 - a.x0, b.x1 - b.x0, 1e9) + 0.01
+                   for a in ink(m) for b in ink(row))
+
+
+def _radicand(rad: Row, line: Row) -> bool:
+    """Each radical sign is followed, right under its top, by a character of the line."""
+    signs = [c for c in rad.chars if c.c == "√"]
+    return all(any(abs(c.x0 - s.x1) < 1.5 and s.y0 - 1 < c.y0 < s.y1 for c in line.chars if not c.c.isspace())
+               for s in signs)
+
+
+def _radical_only(r: Row) -> bool:
+    return all(c.c in "√ " for c in r.chars)
+
+
+def _baseline(r: Row) -> float:
+    bases = [round(c.base, 1) for c in r.chars if not c.c.isspace()]
+    return Counter(bases).most_common(1)[0][0] if bases else (r.y0 + r.y1) / 2
+
+
+def _join_chars(a: Row, b: Row) -> list[Char]:
+    if b.x0 >= a.x1 - 0.5 or b.x1 <= a.x0 + 0.5:  # side by side: keep each piece intact
+        left, right = (a, b) if b.x0 >= a.x1 - 0.5 else (b, a)
         chars = list(left.chars)
         gap = right.x0 - left.x1
         if gap > 0.15 * left.size and chars[-1].c != " " and right.chars[0].c != " ":
             last = chars[-1]
             chars.append(replace(last, c=" ", x0=last.x1, x1=right.x0, flags=last.flags & ~FLAG_SUPERSCRIPT))
-        target.chars = chars + right.chars
-    return merged
+        return chars + right.chars
+    out: list[Char] = []
+    for c in sorted(a.chars + b.chars, key=lambda c: (c.x0, c.c.isspace())):
+        if c.c.isspace():
+            if out and not out[-1].c.isspace():
+                out.append(c)
+            continue
+        if out and not out[-1].c.isspace() and c.x0 - out[-1].x1 > 0.15 * c.size \
+                and abs(c.base - out[-1].base) < 0.1 * c.size:  # no space before an exponent
+            last = out[-1]
+            out.append(replace(last, c=" ", x0=last.x1, x1=c.x0, flags=last.flags & ~FLAG_SUPERSCRIPT))
+        out.append(c)
+    while out and out[-1].c.isspace():
+        out.pop()
+    return out
 
 
 def _fix_letterspacing(row: Row) -> bool:
@@ -240,6 +346,8 @@ def _fix_letterspacing(row: Row) -> bool:
     if len(tokens) < 4 or sum(len(t) == 1 for t in tokens) / len(tokens) < 0.6:
         return False
     glyphs = [c for c in row.chars if c.c != " "]
+    if sum(c.c in MATH_SYMBOLS for c in glyphs) > 0.15 * len(glyphs):
+        return False  # symbols set apart (a formula like "f(3) ≥ f(f(2)) + 1"), not spaced letters
     gaps = [b.x0 - a.x1 for a, b in zip(glyphs, glyphs[1:])]
     median = statistics.median(gaps)
     threshold = max(median * 1.8, median + 0.8 * statistics.median(c.size for c in glyphs) * 0.25)
@@ -250,6 +358,10 @@ def _fix_letterspacing(row: Row) -> bool:
         chars.append(g)
     row.chars = chars
     return True
+
+
+def build_runs(chars: list[Char]) -> list[Run]:
+    return _build_runs(chars)
 
 
 def _build_runs(chars: list[Char]) -> list[Run]:

@@ -11,8 +11,10 @@ from pathlib import Path
 import pymupdf
 
 from pdf2epub.analyze import in_band
-from pdf2epub.epub import epub_text
+from pdf2epub.epub import epub_text, link_locators, page_targets, runs_html
 from pdf2epub.model import plain
+from pdf2epub.vector import figure_regions, is_label
+from pdf2epub.frontmatter import BLANK
 from pdf2epub.textline import document_rows
 
 WORD = re.compile(r"[^\W\d_]{3,}")
@@ -63,6 +65,8 @@ def content_checks(doc: dict, epub_path: Path) -> list[str]:
             status = "; ".join(problems) or "ok"
             msgs.append(f"Notes in '{s['title'] or s['id']}': {len(notes)} notes, {len(refs)} refs - {status}")
 
+    msgs += layout_checks(doc)
+    msgs += index_checks(doc)
     text = epub_text(epub_path)
     leftovers = {
         "spacing accents": len(re.findall(r"[¨´ˇˆ˜¸˘˙˚˛˝]", text)),
@@ -75,9 +79,50 @@ def content_checks(doc: dict, epub_path: Path) -> list[str]:
     return msgs
 
 
+BULLET = re.compile(r"\s[•◦▪‣]\s")
+
+
+def index_checks(doc: dict) -> list[str]:
+    """Page markers placed, and index page numbers that found no page to link to."""
+    pages = page_targets(doc, {sec["id"]: sec["id"] for sec in doc["sections"]})
+    entries = [b for s in doc["sections"] for b in s["blocks"] if b["t"] == "ix"]
+    msgs = [f"Page markers: {len(pages)}"]
+    if entries:
+        missing: list[str] = []
+        for b in entries:
+            link_locators(runs_html(b["runs"]), pages, missing)
+        msgs.append(f"Index: {len(entries)} entries, unlinked page numbers: {len(missing)}"
+                    + (f" e.g. {missing[:10]}" if missing else ""))
+    return msgs
+
+
+def layout_checks(doc: dict) -> list[str]:
+    """Signs of lost layout: a paragraph broken mid-sentence (no closing punctuation,
+    next one starts in lowercase) and list bullets swallowed inside running text."""
+    breaks, bullets = [], []
+    for s in doc["sections"]:
+        prose = lambda b: b["t"] == "p" and b.get("cls") not in ("biblio", "small", "eq", "signature")  # noqa: E731
+        paras = [b for b in s["blocks"] if prose(b)]
+        blocks = [b for b in s["blocks"] if b["t"] != "pb"]  # page markers sit between any blocks
+        for a, b in zip(blocks, blocks[1:]):  # only truly adjacent paragraphs
+            if not (prose(a) and prose(b)):
+                continue
+            ta, tb = plain(a["runs"]).strip(), plain(b["runs"]).strip()
+            if ta and tb and ta[-1].isalnum() and tb[0].islower():
+                breaks.append(f"'…{ta[-30:]}' | '{tb[:30]}…'")
+        for b in paras:
+            if BULLET.search(plain(b["runs"])):
+                bullets.append(f"'{plain(b['runs']).strip()[:50]}…'")
+    msgs = [f"Suspicious paragraph breaks: {len(breaks)}" + (f" e.g. {breaks[:5]}" if breaks else ""),
+            f"Bullets inside paragraphs: {len(bullets)}" + (f" e.g. {bullets[:3]}" if bullets else "")]
+    return msgs
+
+
 def coverage(pdf_path: Path, params: dict, epub_path: Path) -> list[str]:
     """Compare PDF words (inner words of each text row) with the EPUB text."""
-    skip = set(params.get("skip_pages", [])) | set(params["vector_figure_pages"])
+    skip = set(params.get("skip_pages", []))
+    skip |= {int(p) for p, role in params.get("front_matter", {}).items()
+             if role in ("halftitle", "blank", "contents")}  # dropped on purpose
     styles = {(s["font"], s["size"]) for s in params.get("boilerplate_styles", [])}
     src: Counter = Counter()
     doc = pymupdf.open(pdf_path)
@@ -85,9 +130,15 @@ def coverage(pdf_path: Path, params: dict, epub_path: Path) -> list[str]:
         if i in skip or i == params.get("cover_page"):
             continue
         height = page.mediabox.height
+        figures = figure_regions(page, rows, params.get("vector_min_segments", 3)) \
+            if i in params["vector_figure_pages"] else []
         for r in rows:
             # boilerplate styles only count as boilerplate in the margins, so that a body
             # style wrongly flagged by `analyze` shows up here as missing text
+            if any(is_label(r, f, params["body_size"]) for f in figures):
+                continue  # rendered as part of a figure image
+            if BLANK.match(r.text.strip()):
+                continue  # "This page intentionally left blank" is dropped on purpose
             if not r.horizontal or r.y1 <= params["header_ymax"] or (
                     (r.font, r.size) in styles and in_band(r, height)):
                 continue

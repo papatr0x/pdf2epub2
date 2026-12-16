@@ -13,11 +13,13 @@ src/pdf2epub/
   analyze.py    # stage 1: measure the PDF -> params.json, analysis.md
   textline.py   # char-level row rebuilding (accents, ligatures, spaces)
   extract.py    # stage 2: pages -> document.json, images/, review.json
+  frontmatter.py # title/copyright/dedication pages: roles (analyze) and layouts (extract)
+  vector.py     # line-art figure regions (clusters of drawings), shared by analyze/extract/validate
   review.py     # stage 3: ambiguous cases -> review.md; reads overrides.json
   epub.py       # stage 4: document.json -> EPUB 3 (reflowable)
   validate.py   # stage 5: epubcheck + content checks -> validation.md
   model.py      # run helpers and JSON I/O shared between stages
-out/<book>/     # generated artifacts; overrides.json holds model/hand decisions
+out/<book>/     # working files; overrides.json holds model/hand decisions (the EPUB goes next to the PDF)
 ```
 
 ## Conventions
