@@ -46,8 +46,13 @@ def _body_rows(rows: list[Row], body_size: float, body_font: str) -> int:
 
 
 def detect(pages: list[tuple[int, list[Row]]], body_size: float, body_font: str,
-           heading_min: float, cover: int | None) -> dict[str, str]:
-    """Roles for the pages before the first page of running body text."""
+           heading_min: float, cover: int | None, boilerplate: list[str] = ()) -> dict[str, str]:
+    """Roles for the pages before the first page of running body text.
+
+    ``boilerplate``: patterns of the publisher's repeated lines; a chapter opening
+    that carries "© Springer-Verlag London 2014" in its footer is no copyright page."""
+    boiler = [re.compile(b) for b in boilerplate]
+    _copyright = lambda rows: _copyright_page([r for r in rows if not any(b.match(r.text.strip()) for b in boiler)])  # noqa: E731
     # a copyright or contents page further on means the front matter reaches it, even past
     # a page of running text before it (e.g. the publisher's blurb before the half-title)
     reach = max((pno for pno, rows in pages[:FRONT_SCAN] if _copyright(rows) or _contents_head(rows, heading_min)),
@@ -102,7 +107,7 @@ def _opens_own_text(rows: list[Row], heading_min: float) -> bool:
     return any(OWN_TEXT.match(r.text.strip()) for r in heads)
 
 
-def _copyright(rows: list[Row]) -> bool:
+def _copyright_page(rows: list[Row]) -> bool:
     return bool(COPYRIGHT.search(" ".join(r.text for r in rows)))
 
 
@@ -138,10 +143,13 @@ def refine_title(current: str, rows: list[Row]) -> str:
 AUTHOR_JOIN = re.compile(r",?\s+(?:and|&|y|und|et)\s+|,\s+|\s*[\ufffd•·∙]\s*")
 
 
+NOT_A_NAME = re.compile(r"\b(edition|volume|vol\.|series|press|publishers?)\b", re.I)  # "Third Edition"
+
+
 def split_names(line: str) -> list[str]:
     """The people a line names, or [] if it does not read as a list of names."""
     names = [n.strip() for n in AUTHOR_JOIN.split(" ".join(line.split())) if n.strip()]
-    ok = all(1 < len(n.split()) <= 4 and not re.search(r"\d", n)
+    ok = not NOT_A_NAME.search(line) and all(1 < len(n.split()) <= 4 and not re.search(r"\d", n)
              and all(w[:1].isupper() for w in n.split() if w.lower() not in NAME_PARTICLES) for n in names)
     return names if names and ok else []
 

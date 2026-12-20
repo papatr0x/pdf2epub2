@@ -517,6 +517,47 @@
           "check": "index continued; a page number from the copyright footer is not an entry"
         }
       ]
+    },
+    {
+      "pdf": "Writing for Computer Science-Springer-Verlag London (2014).pdf",
+      "cases": [
+        {
+          "page": 13,
+          "check": "chapter 1 opens its own section (its page carries the Springer copyright footer, not a copyright page); fonts renamed per chapter are one font"
+        },
+        {
+          "page": 23,
+          "check": "run-in descriptions ('Statistical.  Identify...'): turnover lines indented like a paragraph stay in the item"
+        },
+        {
+          "page": 71,
+          "check": "example passage set in on both sides, first line a hair deeper, is one quote"
+        },
+        {
+          "page": 105,
+          "check": "short example passages, one after another, each one quote (also two one-line examples set apart by a little space)"
+        },
+        {
+          "page": 112,
+          "check": "O(n²) after note 3 is an exponent, not a second ref to note 2"
+        },
+        {
+          "page": 159,
+          "check": "O(log² n) inside note 2 is an exponent, not a ref"
+        },
+        {
+          "page": 186,
+          "check": "run-in items after a short lead-in line ('...might include:') are items of their own"
+        },
+        {
+          "page": 191,
+          "check": "run-in terms closed by '?' or ')' ('Knowledgeable?', 'Risk aware? (And not a risk-taker.)')"
+        },
+        {
+          "page": 244,
+          "check": "talk components list: 'Motivation.  Reviews...' items with indented turnovers"
+        }
+      ]
     }
   ]
 }

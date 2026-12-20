@@ -132,19 +132,80 @@ def _dominant(values: list) -> object:
 _DOCUMENT_ROWS: dict[tuple, list[list[Row]]] = {}
 
 
-def document_rows(pdf_path: Path) -> list[list[Row]]:
+def document_rows(pdf_path: Path, aliases: dict[str, str] | None = None) -> list[list[Row]]:
     """Rows of every page of the PDF, computed once per process and file version.
 
     The stages that run in one process (analyze, extract, validate) share them;
-    callers must treat them as read-only.
+    callers must treat them as read-only. ``aliases``: the font names to merge, as
+    params.json keeps them (an excerpt merges them as its whole book did); found in
+    the PDF when not given.
     """
     st = pdf_path.stat()
-    key = (str(pdf_path.resolve()), st.st_size, st.st_mtime_ns)
+    key = (str(pdf_path.resolve()), st.st_size, st.st_mtime_ns,
+           None if aliases is None else tuple(sorted(aliases.items())))
     if key not in _DOCUMENT_ROWS:
         _DOCUMENT_ROWS.clear()  # keep a single PDF in memory
         with pymupdf.open(pdf_path) as doc:
-            _DOCUMENT_ROWS[key] = [page_rows(page) for page in doc]
+            aliases = font_aliases(doc) if aliases is None else aliases
+            _DOCUMENT_ROWS[key] = [page_rows(page, aliases) for page in doc]
     return _DOCUMENT_ROWS[key]
+
+
+DESCRIPTOR_KEYS = ("Flags", "ItalicAngle", "StemV", "FontBBox", "Ascent", "Descent", "CapHeight", "XHeight")
+
+
+def _descriptor(doc: pymupdf.Document, xref: int) -> tuple | None:
+    """A font's metrics as its descriptor gives them (Type 0 fonts: their descendant's)."""
+    kind, val = doc.xref_get_key(xref, "DescendantFonts")
+    if kind == "array":
+        m = re.search(r"(\d+) 0 R", val)
+        xref = int(m.group(1)) if m else xref
+    elif kind == "xref":
+        m = re.search(r"(\d+) 0 R", doc.xref_object(int(val.split()[0])))
+        xref = int(m.group(1)) if m else xref
+    kind, val = doc.xref_get_key(xref, "FontDescriptor")
+    if kind != "xref":
+        return None
+    fd = int(val.split()[0])
+    return tuple(doc.xref_get_key(fd, k)[1] for k in DESCRIPTOR_KEYS)
+
+
+def _scrambled_twins(a: str, b: str) -> bool:
+    """'DpwshgVxmrdv…Times-Bold' and 'QhwhsbFgvywt…Times-Bold': one font name behind
+    prefixes of the same length (not 'Sabon-Italic' and 'Sabon-ItalicOsF')."""
+    n = 0
+    while n < min(len(a), len(b)) and a[-1 - n] == b[-1 - n]:
+        n += 1
+    return n >= 4 and len(a) == len(b) and a != b
+
+
+def font_aliases(doc: pymupdf.Document) -> dict[str, str]:
+    """Text font names that stand for one same font, mapped to the first met.
+
+    Some PDFs (Springer's, chapter by chapter) give the same embedded font a new
+    scrambled prefix in every chapter; the styles found by name (body text, headings)
+    then hold for one chapter only. Fonts whose descriptors match in every metric and
+    whose names differ only in such a prefix are one font."""
+    first: dict[tuple, list[tuple[str, str]]] = {}
+    aliases: dict[str, str] = {}
+    done: set[str] = set()
+    for page in doc:
+        for xref, _ext, _type, basefont, _name, _enc in page.get_fonts():
+            if basefont in done:
+                continue
+            done.add(basefont)
+            full = basefont.split("+", 1)[-1]
+            text_name = basefont[:31].split("+", 1)[-1]  # MuPDF keeps 31 characters of a name
+            desc = _descriptor(doc, xref)
+            if desc is None or not any(desc):
+                continue
+            seen = first.setdefault(desc, [])
+            twin = next((t for f, t in seen if _scrambled_twins(f, full)), None)
+            if twin is not None and twin != text_name:
+                aliases[text_name] = twin
+            else:
+                seen.append((full, text_name))
+    return aliases
 
 
 TEX_MATH_ITALIC = re.compile(r"^(MT2B?MIT|CMMI|CMBX?MI)", re.I)
@@ -155,15 +216,17 @@ def _tex_math(c: str, font: str) -> str:
     return TEX_MI_PUNCT.get(c, c) if TEX_MATH_ITALIC.match(font) else c
 
 
-def page_rows(page: pymupdf.Page) -> list[Row]:
-    """Return the page's visual rows, sorted top to bottom."""
+def page_rows(page: pymupdf.Page, aliases: dict[str, str] | None = None) -> list[Row]:
+    """Return the page's visual rows, sorted top to bottom (font names through
+    ``aliases``, see font_aliases)."""
     raw = page.get_text("rawdict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP)
+    aliases = aliases or {}
     lines: list[Row] = []
     for block in raw["blocks"]:
         for line in block.get("lines", []):
             chars = [
-                Char(_tex_math(ch["c"], span["font"]), *ch["bbox"], span["size"], span["font"], span["flags"],
-                     ch["origin"][1])
+                Char(_tex_math(ch["c"], span["font"]), *ch["bbox"], span["size"],
+                     aliases.get(span["font"], span["font"]), span["flags"], ch["origin"][1])
                 for span in line["spans"]
                 for ch in span["chars"]
             ]

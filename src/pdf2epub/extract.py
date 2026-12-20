@@ -102,7 +102,7 @@ def page_labels(doc: pymupdf.Document, params: dict) -> list[str]:
     if sum(bool(lb) for lb in labels) > n / 2:
         return labels
     votes: Counter = Counter()
-    for i, rows in enumerate(document_rows(Path(doc.name))):
+    for i, rows in enumerate(document_rows(Path(doc.name), params.get("font_aliases"))):
         for r in rows:
             if r.horizontal and r.y1 <= params["header_ymax"]:
                 m = re.match(r"^(\d+)\b|\b(\d+)$", r.text.strip())
@@ -186,6 +186,52 @@ def render_without(page: pymupdf.Page, clip: pymupdf.Rect, zoom: float, rotate: 
     return render_unrotated(copy, clip, zoom, rotate)
 
 
+EDGE_VECTORS = {"top": (0, -1), "bottom": (0, 1), "left": (-1, 0), "right": (1, 0)}
+
+
+def image_to_page_edges(grow: dict[str, float], rotate: int) -> dict[str, float]:
+    """Edges named on the rendered image (turned by `rotate`) as edges of the page."""
+    m = pymupdf.Matrix(1, 1).prerotate(rotate)
+    out: dict[str, float] = {}
+    for page_edge, (x, y) in EDGE_VECTORS.items():
+        v = pymupdf.Point(x, y) * m
+        image_edge = next(e for e, (a, b) in EDGE_VECTORS.items() if round(v.x) == a and round(v.y) == b)
+        if image_edge in grow:
+            out[page_edge] = grow[image_edge]
+    return out
+
+
+def widen(region: pymupdf.Rect, grow: dict[str, float], blockers: list[pymupdf.Rect],
+          page: pymupdf.Rect) -> pymupdf.Rect:
+    """Move the named edges out by their points, stopping short of any blocker (body
+    text, page furniture) met on the way and of the page edge."""
+    r = pymupdf.Rect(region)
+    over_x = [b for b in blockers if b.x1 > r.x0 and b.x0 < r.x1]  # above or below the region
+    over_y = [b for b in blockers if b.y1 > r.y0 and b.y0 < r.y1]  # beside it
+    if "top" in grow:
+        r.y0 = max([r.y0 - grow["top"], page.y0] + [b.y1 + 1 for b in over_x if b.y1 <= region.y0])
+    if "bottom" in grow:
+        r.y1 = min([r.y1 + grow["bottom"], page.y1] + [b.y0 - 1 for b in over_x if b.y0 >= region.y1])
+    if "left" in grow:
+        r.x0 = max([r.x0 - grow["left"], page.x0] + [b.x1 + 1 for b in over_y if b.x1 <= region.x0])
+    if "right" in grow:
+        r.x1 = min([r.x1 + grow["right"], page.x1] + [b.x0 - 1 for b in over_y if b.x0 >= region.x1])
+    return r
+
+
+def furniture_in(furniture: list[tuple[pymupdf.Rect, pymupdf.Rect]], clip: pymupdf.Rect) -> list[pymupdf.Rect]:
+    """What to redact of the furniture glyphs that reach into `clip`."""
+    return [middle for box, middle in furniture if box.intersects(clip)]
+
+
+def has_ink(page: pymupdf.Page, clip: pymupdf.Rect, hide: list[pymupdf.Rect]) -> bool:
+    """Whether anything is drawn in `clip` (unrotated), the `hide` text left out."""
+    pix = render_without(page, clip, 2, 0, hide)
+    if pix.n > 3 or pix.alpha:
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pix) if pix.n > 3 else pymupdf.Pixmap(pix, 0)
+    return min(pix.samples) < 200
+
+
 def vector_snippet(doc: pymupdf.Document, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect) -> str:
     """The region `view` of a page as SVG, glyphs drawn as paths: everything outside
     `keep` is removed first, so the file holds only what the region shows."""
@@ -251,6 +297,25 @@ def hang_term(lead: Row, r: Row, indent: float) -> str:
             or not r.text.strip()[:1].isalpha():
         return ""  # words, not the pieces of a formula ("Y = ... / + ...")
     return term_at(lead, r.x0)
+
+
+RUNIN_TERM_WORDS = 8  # "Evidence that claims correspond to facts."
+
+
+def runin_term(row: Row) -> str:
+    """The term of a run-in description: a few words closed by a period (or "?", or a
+    parenthesis) at the start of the line, then a wide space before the text
+    ("Motivation.   Reviews the topic...", "Knowledgeable?   “Linux is...")."""
+    ink = [c for c in row.chars if not c.c.isspace()]
+    for a, b in zip(ink, ink[1:]):
+        if b.x0 - a.x1 > 0.8 * a.size:
+            term = "".join(c.c for c in row.chars if c.x1 <= a.x1 + 0.1).strip()
+            words = term.split()
+            ok = term[-1:] in ".?!)" and 0 < len(words) <= RUNIN_TERM_WORDS and term[:1].isupper()
+            return term if ok else ""
+        if a.x1 > row.x0 + 0.5 * (row.x1 - row.x0):
+            break
+    return ""
 
 
 def term_at(lead: Row, x: float) -> str:
@@ -373,6 +438,7 @@ class Extractor:
         self.boiler_styles = {(s["font"], s["size"]) for s in params.get("boilerplate_styles", [])}
         self.head_levels = {(h["font"], h["size"]): h["level"] for h in params.get("section_heads", [])}
         self.hyphen_overrides = {k.lower(): v for k, v in overrides.get("hyphenation", {}).items()}
+        self.crop_overrides: dict[str, dict[str, float]] = overrides.get("figure_crop", {})
         self.suffixes = set(params.get("hyphen_suffixes", []))
         self.review: dict[str, dict] = {}
         self.stats: Counter = Counter()
@@ -408,7 +474,7 @@ class Extractor:
         cover = self.p.get("cover_page")
         front_roles = self.p.get("front_matter", {})
         skip |= {int(p) for p in front_roles}  # front pages are laid out apart (or dropped)
-        rows_by_page = dict(enumerate(document_rows(self.pdf_path)))
+        rows_by_page = dict(enumerate(document_rows(self.pdf_path, self.p.get("font_aliases"))))
         all_rows = {i: rows for i, rows in rows_by_page.items() if i not in skip and i != cover}
         book = self.p.get("book") or book_context(all_rows)
         self.vocab = Counter(book["vocabulary"])
@@ -454,9 +520,12 @@ class Extractor:
             return
         # page furniture to keep out of figure renders, glyph by glyph and only the middle
         # of each: a stamp may brush a figure's own labels, and any touch removes a glyph
-        self.furniture = [pymupdf.Rect(c.x0 + 0.3 * (c.x1 - c.x0), c.y0 + 0.3 * (c.y1 - c.y0),
-                                       c.x1 - 0.3 * (c.x1 - c.x0), c.y1 - 0.3 * (c.y1 - c.y0))
+        # (glyph box, the middle of it to redact)
+        self.furniture = [(pymupdf.Rect(c.x0, c.y0, c.x1, c.y1),
+                           pymupdf.Rect(c.x0 + 0.3 * (c.x1 - c.x0), c.y0 + 0.3 * (c.y1 - c.y0),
+                                        c.x1 - 0.3 * (c.x1 - c.x0), c.y1 - 0.3 * (c.y1 - c.y0)))
                           for r in rows if self._is_boilerplate(r) for c in r.chars if not c.c.isspace()]
+        self.furniture_lines = [pymupdf.Rect(r.bbox) for r in rows if self._is_boilerplate(r)]
         rows = [r for r in rows if not self._is_boilerplate(r)]
         rows = split_at_rules(page, rows, self.p["line_pitch"])
         self.at = (page, pno)  # for formulas met later in the page (table cells)
@@ -568,12 +637,15 @@ class Extractor:
             if left + 0.5 * indent < first.x0 < left + 3 * indent and not is_item(first):
                 while k + len(run) < len(body):
                     nxt = body[k + len(run)]
-                    if abs(nxt.x0 - first.x0) > 1 or nxt.y0 - run[-1].y1 > 0.6 * pitch:
+                    # (the first line may sit a hair deeper: 67.7 then 66.5)
+                    if abs(nxt.x0 - first.x0) > 1.5 or nxt.y0 - run[-1].y1 > 0.6 * pitch:
                         break
                     run.append(nxt)
             edge = max(r.x1 for r in run)
-            if len(run) >= 2 and not under_item and edge < right - 0.5 * indent \
-                    and all(abs(r.x1 - edge) < 2 for r in run[:-1]):
+            # a short line only ends one passage of the run ("...slow / and required too
+            # much memory." then the next example); the full lines set the right edge
+            full = [r for r in run[:-1] if abs(r.x1 - edge) < 2]
+            if len(run) >= 2 and not under_item and full and edge < right - 0.5 * indent:
                 quoted += run
                 nxt = body[k + len(run)] if k + len(run) < len(body) else None
                 if nxt is not None and abs(nxt.x1 - edge) < 2 and nxt.x0 > first.x0 + 4 * nxt.size \
@@ -1222,6 +1294,17 @@ class Extractor:
     def _on_h4(self, r: Row, left: float, right: float, pno: int) -> None:
         self._on_h2(r, left, right, pno, "h4")
 
+    def _runin_goes_on(self, above: Row, left: float, right: float) -> bool:
+        """Whether an indented line goes on from a run-in description: the line above is
+        one of its lines (its first starts at the margin with the term) and is full."""
+        if above.x1 < right - 2 * above.size:
+            return False  # a short line ends the item
+        if self.cur["cls"] == "runin":
+            return True
+        first = self.lead[1] if self.lead is not None else None
+        return (first is above and self.cur["cls"] in ("", "noindent") and abs(above.x0 - left) < 1.5
+                and bool(runin_term(above)))
+
     def _on_body(self, r: Row, left: float, right: float, pno: int) -> None:
         offset = r.x0 - left
         indented = 0.5 * self.p["para_indent"] <= offset <= 3 * self.p["para_indent"]
@@ -1282,7 +1365,16 @@ class Extractor:
                     self._hang_one_liner(*self.closed)  # a one-line description just above
                 self._append_line(self.cur["runs"], r.runs, pno)
                 return
-        if self.cur is not None and self.cur["cls"] in ("", "noindent") and not indented and not gap:
+        if self.cur is not None and not gap and line_above is not None and line_above[0] == pno \
+                and abs(offset - self.p["para_indent"]) < 1.5 and self._runin_goes_on(line_above[1], left, right):
+            self.cur["cls"] = "runin"  # "Motivation.  Reviews ... / the work.": turnover lines indented
+            self._append_line(self.cur["runs"], r.runs, pno)
+            return
+        runin_after_short = (line_above is not None and line_above[0] == pno and abs(offset) < 1.5
+                             and line_above[1].x1 < right - 2 * r.size
+                             and line_above[1].text.rstrip()[-1:] in ".:;!?" and bool(runin_term(r)))
+        if self.cur is not None and self.cur["cls"] in ("", "noindent") and not indented and not gap \
+                and not runin_after_short:  # "...components: / Motivation.  Reviews...": a new item
             self._append_line(self.cur["runs"], r.runs, pno)
             return
         if self.cur is not None and not gap and above is not None and above[0] == pno \
@@ -1359,6 +1451,8 @@ class Extractor:
                 new = r.x0 > min_x + 0.5 * self.p["para_indent"]
             if prev is not None and self._short(prev, right):
                 new = True
+            if prev is not None and r.y0 - prev.y1 > 0.4 * r.size:
+                new = True  # extra space between two passages ("Access is fast, ..." twice)
             if prev is None and not (self.cur is not None and self.cur["cls"] == cls and not new):
                 new = True
             if new:
@@ -1834,14 +1928,36 @@ class Extractor:
                 continue
             region = (region + (-4, -4, 4, 4)) & unrotated_rect(page)
             rotate = self._rotation(cap_row) if cap_row is not None else 0
-            zoom = self.p["image_dpi"] / 72
-            hide = [f for f in self.furniture if f.intersects(region)]
-            pix = render_without(page, region, zoom, rotate, hide)
             path = self.img_dir / f"p{pno:03d}-map{k or ''}.png"
+            if path.name in self.crop_overrides:  # the crop was found cut: widen it as asked
+                region = self._widen_crop(page, region, self.crop_overrides[path.name], rotate, rows)
+            zoom = self.p["image_dpi"] / 72
+            hide = furniture_in(self.furniture, region)
+            pix = render_without(page, region, zoom, rotate, hide)
             pix.save(path)
             figures.append(Figure(region.y0, [{"src": f"images/{path.name}", "w": pix.width, "h": pix.height}],
                                   caption, y1=region.y1))
         return figures
+
+    def _widen_crop(self, page: pymupdf.Page, region: pymupdf.Rect, grow: dict[str, float], rotate: int,
+                    rows: list[Row]) -> pymupdf.Rect:
+        """Widen a figure's crop on the edges asked (named on the image), but only where
+        the strip gained holds ink: a blank strip means the edge cut nothing."""
+        # any text outside the figure stops an edge: body, captions (its own too), furniture
+        blockers = [pymupdf.Rect(r.bbox) for r in rows if not pymupdf.Rect(r.bbox).intersects(region)]
+        blockers += self.furniture_lines
+        wide = widen(region, image_to_page_edges(grow, rotate), blockers, unrotated_rect(page))
+        out = pymupdf.Rect(region)
+        gap = 1  # a stroke right on the edge bleeds into the strip when rendered
+        for strip, side in ((pymupdf.Rect(wide.x0, wide.y0, wide.x1, region.y0 - gap), "y0"),
+                            (pymupdf.Rect(wide.x0, region.y1 + gap, wide.x1, wide.y1), "y1"),
+                            (pymupdf.Rect(wide.x0, region.y0, region.x0 - gap, region.y1), "x0"),
+                            (pymupdf.Rect(region.x1 + gap, region.y0, wide.x1, region.y1), "x1")):
+            if strip.width > 0.5 and strip.height > 0.5 and has_ink(page, strip, furniture_in(self.furniture, strip)):
+                setattr(out, side, getattr(wide, side))
+        if out != region:
+            self.stats["crops_widened"] += 1
+        return out
 
     def _grid_table(self, page: pymupdf.Page, region: pymupdf.Rect, rows: list[Row],
                     consumed: set[int]) -> dict | None:
@@ -1980,6 +2096,7 @@ def _demote_refs(node: object, numbers: frozenset | None = None) -> None:
     if isinstance(node, dict):
         if "notes" in node and "blocks" in node:
             numbers = frozenset(n["n"] for n in node["notes"])
+            _demote_repeated_refs(node["blocks"], node["notes"])
         if node.get("s") == "ref" and numbers is not None and node["t"] not in numbers:
             node["s"] = "sup"
         for v in node.values():
@@ -1987,6 +2104,39 @@ def _demote_refs(node: object, numbers: frozenset | None = None) -> None:
     elif isinstance(node, list):
         for v in node:
             _demote_refs(v, numbers)
+
+
+def _ref_runs(node: object, out: list[dict]) -> list[dict]:
+    if isinstance(node, dict):
+        if node.get("s") == "ref":
+            out.append(node)
+        for v in node.values():
+            _ref_runs(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            _ref_runs(v, out)
+    return out
+
+
+def _demote_repeated_refs(blocks: list[dict], notes: list[dict]) -> None:
+    """A note number met twice in a section ("…ambiguity.²" and "O(n²)" after note 3,
+    or "O(log² n)" in note 2 itself): the one that falls in the run of notes is the
+    ref, the others are exponents."""
+    refs = _ref_runs([blocks, notes], [])
+    nums = [int(r["t"]) if r["t"].isdigit() else None for r in refs]
+    seen: dict[int, list[int]] = {}
+    for i, n in enumerate(nums):
+        if n is not None:
+            seen.setdefault(n, []).append(i)
+    for n, where in seen.items():
+        if len(where) < 2:
+            continue
+        def fits(i: int) -> int:
+            return (i > 0 and nums[i - 1] == n - 1) + (i + 1 < len(nums) and nums[i + 1] == n + 1)
+        keep = max(where, key=lambda i: (fits(i), -i))
+        for i in where:
+            if i != keep:
+                refs[i]["s"] = "sup"
 
 
 def _heading_case(doc: dict, cases: dict[str, str]) -> list[dict]:

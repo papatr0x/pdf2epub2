@@ -181,6 +181,52 @@ def char_row(text: str, x0: float, width: float = 5.0):
     return row
 
 
+class RunInTerms(unittest.TestCase):
+    """Writing for Computer Science: "Motivation.  Reviews the topic..." with turnover
+    lines indented like a new paragraph; each line became its own paragraph."""
+
+    def spaced(self, term: str, text: str):
+        """A row: the term, a wide space, then the text."""
+        from pdf2epub.textline import Char, Row, build_runs
+        chars = [Char(c, 54 + k * 5, 0, 54 + (k + 1) * 5, 10, 10, "Times-Roman", 0, 10) for k, c in enumerate(term)]
+        x = chars[-1].x1 + 12
+        chars += [Char(c, x + k * 5, 0, x + (k + 1) * 5, 10, 10, "Times-Roman", 0, 10) for k, c in enumerate(text)]
+        row = Row(chars, (1.0, 0.0))
+        row.runs = build_runs(chars)
+        return row
+
+    def test_term_before_a_wide_space(self):
+        from pdf2epub.extract import runin_term
+        self.assertEqual(runin_term(self.spaced("Motivation.", "Reviews the topic or problem")), "Motivation.")
+        self.assertEqual(runin_term(self.spaced("Knowledgeable?", "Linux is the successor")), "Knowledgeable?")
+        self.assertEqual(runin_term(self.spaced("Risk aware? (And not a risk-taker.)", "A parallel test period is not necessary due to")),
+                         "Risk aware? (And not a risk-taker.)")
+
+    def test_no_term_in_running_text(self):
+        from pdf2epub.extract import runin_term
+        self.assertEqual(runin_term(char_row("Motivation. Reviews the topic or problem", 54)), "")
+        self.assertEqual(runin_term(self.spaced("and so", "on with the text")), "")  # no period, lowercase
+
+
+class FontAliases(unittest.TestCase):
+    def test_scrambled_prefixes_only(self):
+        """Writing for Computer Science names one font anew in every chapter
+        ("Dpwshg…Times-Bold", "Qhwhsb…Times-Bold"); Austria's Sabon-Italic and
+        Sabon-ItalicOsF share metrics but are two styles."""
+        from pdf2epub.textline import _scrambled_twins
+        self.assertTrue(_scrambled_twins("DpwshgVxmrdvHhftljFcpwwlTimes-Bold", "QhwhsbFgvywtRfqncxNtpqngTimes-Bold"))
+        self.assertFalse(_scrambled_twins("Sabon-Italic", "Sabon-ItalicOsF"))
+        self.assertFalse(_scrambled_twins("Times-Bold", "Times-Bold"))
+
+    def test_rows_take_the_merged_name(self):
+        import pymupdf
+        from pdf2epub.textline import page_rows
+        page = pymupdf.open().new_page()
+        page.insert_text((72, 72), "Some text", fontname="helv")
+        name = page_rows(page)[0].font
+        self.assertEqual(page_rows(page, {name: "Body"})[0].font, "Body")
+
+
 class Descriptions(unittest.TestCase):
     def test_term_whose_text_the_next_line_hangs_under(self):
         from pdf2epub.extract import hang_term
@@ -206,8 +252,44 @@ class NoteRefs(unittest.TestCase):
         _demote_refs({"sections": [sec]})
         self.assertEqual([r["s"] for r in sec["blocks"][0]["runs"]], ["", "sup", "ref"])
 
+    def test_repeated_number_out_of_sequence_is_an_exponent(self):
+        """Writing for Computer Science, ch. 7: "O(n²)" after note 3 was read as a
+        second ref to note 2, and in ch. 10 "O(log² n)" inside note 2 itself (duplicate
+        id, epubcheck error)."""
+        from pdf2epub.extract import _demote_refs
+        r = lambda t, s="ref": {"t": t, "s": s}
+        runs = [r("x", ""), r("1"), r("2"), r("3"), r("O(n", ""), r("2"), r(")", ""), r("4")]
+        in_note = [r("O(log", ""), r("2"), r(" n)", "")]
+        notes = [{"n": str(i), "runs": in_note if i == 2 else []} for i in range(1, 5)]
+        sec = {"blocks": [{"t": "p", "runs": runs}], "notes": notes}
+        _demote_refs({"sections": [sec]})
+        self.assertEqual([x["s"] for x in runs], ["", "ref", "ref", "ref", "", "sup", "", "ref"])
+        self.assertEqual(in_note[1]["s"], "sup")
+
 
 class SpringerTitlePage(unittest.TestCase):
+    def test_edition_is_not_an_author(self):
+        """Writing for Computer Science: "Third Edition" under the name was taken as a
+        second author."""
+        from pdf2epub.frontmatter import split_names
+        self.assertEqual(split_names("Third Edition"), [])
+        self.assertEqual(split_names("Justin Zobel"), ["Justin Zobel"])
+
+    def test_chapter_footer_is_not_a_copyright_page(self):
+        """Writing for Computer Science: the opening pages of chapters 1 and 2 carry the
+        footer "© Springer-Verlag London 2014" and were taken as copyright pages (the
+        chapters vanished into the front matter)."""
+        from pdf2epub.frontmatter import detect
+        rows = lambda *lines: [char_row(t, 54) for t in lines]  # noqa: E731
+        footer = "© Springer-Verlag London 2014"
+        pages = [(0, rows("Copyright © 2014 Springer", "ISBN 978-1-4471")),
+                 (1, rows("Chapter 1", "Introduction", footer)),
+                 (2, rows(*["Body text of the chapter goes on here."] * 20))]
+        boiler = [r"^©\ Springer\-Verlag\ London\ \d+$"]
+        roles = detect(pages, 10, "Times-Roman", 12.5, None, boiler)
+        self.assertEqual(roles.get("0"), "copyright")
+        self.assertNotEqual(roles.get("1"), "copyright")
+
     def test_names_set_apart_by_bullets(self):
         from pdf2epub.frontmatter import split_names
         self.assertEqual(split_names("Claes Wohlin \ufffd Per Runeson \ufffd Magnus C. Ohlsson"),

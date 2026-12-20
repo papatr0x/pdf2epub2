@@ -42,6 +42,7 @@ span.term { margin-right: 0.4em; }
 p.small { font-size: 0.92em; text-indent: 0; text-align: left; margin-top: 0.3em; }
 ul { margin: 0.4em 0; padding-left: 1.5em; list-style-type: disc; }
 ul li { margin: 0.3em 0; text-align: left; }
+p.runin { text-indent: -1.2em; padding-left: 1.2em; margin-top: 0.4em; }
 p.item { text-indent: -1.1em; padding-left: 1.1em; text-align: left; margin: 0.3em 0; }
 p.attrib { text-indent: 0; text-align: right; }
 p.signature { text-indent: 0; text-align: right; margin: 1.2em 0; }

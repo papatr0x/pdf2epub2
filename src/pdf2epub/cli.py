@@ -12,7 +12,8 @@ Each stage is also available on its own: ``pdf2epub-analyze``, ``pdf2epub-extrac
 ``pdf2epub-review``, ``pdf2epub-build``, ``pdf2epub-validate``.
 
 With ``--assist`` (or ``pdf2epub-assist`` on its own) a local model answers the pending
-review cases into overrides.json and flags figures that look cut -> out/<book>/assist.md.
+review cases into overrides.json and checks the cropped figures, widening any it finds
+cut (figure_crop in overrides.json) -> out/<book>/assist.md.
 """
 
 from __future__ import annotations
@@ -103,13 +104,24 @@ def stage_decide(p: Paths, model) -> list[dict]:
     return asked
 
 
-def stage_inspect(p: Paths, model, asked: list[dict]) -> None:
-    """Local model looks at each figure image; writes assist.md."""
-    from pdf2epub.assist import inspect_figures, report
+def stage_inspect(p: Paths, model, asked: list[dict], drop_filler: bool = False) -> None:
+    """Local model checks each cropped figure; a crop it finds cut is widened and
+    checked again (overrides.json, figure_crop). Writes assist.md."""
+    from pdf2epub.assist import fix_crops, report
+    from pdf2epub.review import load_overrides
 
-    findings, n = inspect_figures(read_json(p.document), p.dir, model)
-    p.assist.write_text(report(asked, findings, n, model.name), encoding="utf-8")
-    print(f"[assist] {len(findings)} of {n} figure image(s) may be cut -> {p.assist}")
+    overrides = load_overrides(p.overrides)
+
+    def rebuild() -> None:
+        stage_extract(p, drop_filler)
+        stage_build(p)
+
+    res = fix_crops(model, lambda: read_json(p.document), rebuild, overrides,
+                    lambda: write_json(p.overrides, overrides), p.dir)
+    p.assist.write_text(report(asked, res["findings"], res["n"], model.name, res["widened"], res["dismissed"]),
+                        encoding="utf-8")
+    print(f"[assist] {res['n']} figure image(s): {len(res['widened'])} crop(s) widened, "
+          f"{len(res['findings'])} still look cut, {len(res['dismissed'])} false alarm(s) -> {p.assist}")
 
 
 def _load_model(name: str):
@@ -189,7 +201,7 @@ def main() -> None:
         if "build" in stages:
             stage_build(p)
         if model:
-            stage_inspect(p, model, asked)
+            stage_inspect(p, model, asked, args.drop_filler_pages)
         ok = stage_validate(p) if "validate" in stages and not args.no_validate else True
     except ScannedPdfError as e:
         sys.exit(f"error: {e}")
@@ -215,6 +227,7 @@ def _single(stage: str) -> None:
 
 def assist_main() -> None:
     ap = _parser("Local model: decide the pending review cases and check the figures.")
+    _filler_option(ap)
     _assist_options(ap)
     args = ap.parse_args()
     p = _paths(args)
@@ -222,9 +235,12 @@ def assist_main() -> None:
         sys.exit(f"error: {p.review_json} not found: run pdf2epub first")
     model = _load_model(args.model)
     asked = stage_decide(p, model)
-    stage_inspect(p, model, asked)
-    if any(a["answer"] for a in asked):
-        print(f"note: re-run `pdf2epub {p.pdf} --from extract` to apply the decisions")
+    if any(a["answer"] for a in asked):  # apply the decisions before looking at the figures
+        stage_extract(p, args.drop_filler_pages)
+        stage_review(p)
+        stage_build(p)
+    stage_inspect(p, model, asked, args.drop_filler_pages)
+    stage_validate(p)
 
 
 def analyze_main() -> None:

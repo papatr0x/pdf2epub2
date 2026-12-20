@@ -15,7 +15,7 @@ from pathlib import Path
 import pymupdf
 
 from pdf2epub import frontmatter
-from pdf2epub.textline import Row, document_rows
+from pdf2epub.textline import Row, document_rows, font_aliases
 from pdf2epub.vector import figure_regions
 
 CAPTION_WORDS = ["Illustration", "Figure", "Fig.", "Map", "Plate", "Table", "Chart",
@@ -78,7 +78,7 @@ def analyze(pdf_path: Path) -> tuple[dict, str]:
     meta = _metadata(doc, pdf_path, body)
     from_file = meta.pop("from_file")
     heading_min = round(body_size * 1.25, 1)
-    front = frontmatter.detect(pages, body_size, body_font, heading_min, cover)
+    front = frontmatter.detect(pages, body_size, body_font, heading_min, cover, boilerplate)
     title_page = next((int(p) for p, role in front.items() if role == "title"), None)
     if title_page is not None:
         tp_rows = pages[title_page][1]
@@ -106,6 +106,7 @@ def analyze(pdf_path: Path) -> tuple[dict, str]:
         "source_sha256": pdf_fingerprint(pdf_path),
         "pages": doc.page_count,
         "metadata": meta,
+        "font_aliases": font_aliases(doc),  # one font under several names (see textline)
         "body_size": body_size,
         "body_font": body_font,
         "line_pitch": pitch,

@@ -35,6 +35,9 @@ out/<book>/     # working files; overrides.json holds model/hand decisions (the 
 - Book-dependent thresholds live in `params.json` (produced by `analyze`,
   editable by hand or by the model). Only glyph-level ratios that hold for any
   PDF are constants (e.g. `textline.WORD_GAP`).
+- Styles are matched by font name, so a font the PDF names anew per chapter
+  (scrambled prefix, same metrics) is merged under one name: `font_aliases` in
+  `params.json`, applied by every stage (and by excerpts, so they read as the book).
 - Decisions the script cannot take (ambiguous line-end hyphens) go to
   `review.md`; the model/user answers in `overrides.json`. Never hard-code
   book-specific fixes in the code.
@@ -59,9 +62,13 @@ Validation runs `tools/epubcheck-*/epubcheck.jar` automatically when present, an
 when less than 99% of the PDF's words and numbers reach the EPUB.
 
 ## Local model (`--assist`)
-- The model never writes book text: it picks between options the script built
-  (join/keep, which words are proper nouns), or only flags (figures). Its answers
-  go to `overrides.json`, so a run is reproducible and hand entries always win.
+- The model never writes book text nor edits images: it picks between options the
+  script built (join/keep, which words are proper nouns) or asks for a figure's crop
+  to be widened on the edges it sees cut (`figure_crop`). Its answers go to
+  `overrides.json`, so a run is reproducible and hand entries always win.
+- A crop edge moves only where the strip gained holds ink, and stops at any text
+  outside the figure (body, captions, page furniture): a false alarm changes nothing
+  and is dropped from `overrides.json`.
 - Prefer leaving a case pending over a wrong answer: a line-end hyphen is decided
   only when two independent questions agree.
 - Default model: `mlx-community/gemma-4-e4b-it-4bit` (`--model` to change it).

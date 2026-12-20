@@ -3,8 +3,10 @@
 * ``decide``: answers the pending cases of ``review.json`` (line-end hyphens,
   capitals of small-caps headings) and writes them to ``overrides.json``. Cases
   already decided there are never touched, so hand decisions win.
-* ``inspect``: shows the model each figure's image and lists the ones that look
-  sliced at an edge in ``assist.md``. It only flags; it fixes nothing.
+* ``inspect``: shows the model each figure's image; for one it finds sliced at an
+  edge it asks, in ``overrides.json`` (``figure_crop``), for that edge to be moved
+  out. ``extract`` widens the crop only where the strip gained holds ink, so a
+  false alarm changes nothing. The model looks again after each widening.
 
 The model never writes book text: it picks between options the script built,
 and every answer is checked before it is used.
@@ -102,7 +104,8 @@ def heading_answer(model: LocalModel, case: dict, book: str) -> str:
     words = re.split(r"(\s+)", case["key"])
     out = [w[:1].upper() + w[1:] if w.strip(PUNCT).lower() in names else w for w in words]
     text = "".join(out)
-    return text[:1].upper() + text[1:]
+    first = next((i for i, ch in enumerate(text) if ch.isalpha()), 0)  # past an opening quote
+    return text[:first] + text[first:first + 1].upper() + text[first + 1:]
 
 
 def decide(cases: list[dict], overrides: dict, book: str, model: LocalModel) -> list[dict]:
@@ -141,22 +144,104 @@ def figure_images(doc: dict) -> list[dict]:
     return out
 
 
-def inspect_figures(doc: dict, out_dir: Path, model: LocalModel) -> tuple[list[dict], int]:
+EDGES = ("top", "bottom", "left", "right")
+CROP_STEP = 12.0  # points an edge moves out per request
+CROP_ROUNDS = 3  # requests per edge at most
+
+
+def inspect_figures(doc: dict, out_dir: Path, model: LocalModel,
+                    only: set[str] | None = None) -> tuple[list[dict], int]:
     """Ask the model, image by image, whether the crop sliced part of the figure.
-    Returns (findings, images checked)."""
-    findings, figures = [], figure_images(doc)
+    Returns (findings, images checked); each finding names the edges cut."""
+    findings, figures = [], [f for f in figure_images(doc) if only is None or f["src"] in only]
     for f in figures:
         reply = model.ask(FIGURE_PROMPT, [str(out_dir / f["src"])], max_tokens=30)
-        if reply.lower().lstrip(" *\"'").startswith("cut"):
-            findings.append({**f, "page": f["pno"] + 1, "model": " ".join(reply.split())})
+        edges = cut_edges(reply)
+        if edges:
+            findings.append({**f, "page": f["pno"] + 1, "model": " ".join(reply.split()), "edges": edges})
     return findings, len(figures)
+
+
+def cut_edges(reply: str) -> list[str]:
+    """The edges a 'cut: …' answer names; all four when it names none. [] if complete."""
+    text = reply.lower().lstrip(" *\"'")
+    if not text.startswith("cut"):
+        return []
+    named = [e for e in EDGES if re.search(rf"\b{e}\b", text)]
+    return named or list(EDGES)
+
+
+def image_sizes(doc: dict) -> dict[str, tuple[int, int]]:
+    return {img["src"]: (img["w"], img["h"]) for sec in doc["sections"] for b in sec["blocks"]
+            if b.get("t") == "fig" for img in b.get("images", [])}
+
+
+def fix_crops(model: LocalModel, load_doc, rebuild, overrides: dict, save, out_dir: Path) -> dict:
+    """Check every cropped figure; for each one the model finds cut, ask extract to
+    move the cut edges out (``figure_crop`` in overrides.json), rebuild and look again.
+
+    An edge only moves where the strip gained holds ink, so when a request changes
+    nothing the model named the wrong edge or none was cut: the next request is for
+    all four edges, and if that changes nothing either the alarm is dismissed.
+    ``load_doc()`` reads document.json, ``rebuild()`` re-runs extract, ``save()``
+    writes overrides.json. Returns the findings sorted for the report."""
+    findings, n = inspect_figures(load_doc(), out_dir, model)
+    crops = overrides.setdefault("figure_crop", {})
+    widened: dict[str, dict] = {}
+    dismissed: list[dict] = []
+    tried_all: set[str] = set()
+    for _ in range(CROP_ROUNDS + 1):
+        before_doc = image_sizes(load_doc())
+        before = {f["src"]: dict(crops.get(Path(f["src"]).name, {})) for f in findings}
+        asks = []
+        for f in findings:
+            grow = crops.setdefault(Path(f["src"]).name, {})
+            edges = [e for e in f["edges"] if grow.get(e, 0) < CROP_STEP * CROP_ROUNDS]
+            for e in edges:
+                grow[e] = grow.get(e, 0) + CROP_STEP
+            if edges:
+                asks.append(f)
+        if not asks:
+            break
+        save()
+        rebuild()
+        after_doc = image_sizes(load_doc())
+        again, changed = [], set()
+        for f in asks:
+            name = Path(f["src"]).name
+            if after_doc.get(f["src"]) == before_doc.get(f["src"]):  # nothing gained
+                if before[f["src"]]:
+                    crops[name] = before[f["src"]]
+                else:
+                    crops.pop(name, None)
+                if f["src"] in widened:
+                    pass  # widened already, and nothing more beyond: done
+                elif f["src"] in tried_all:
+                    dismissed.append(f)
+                else:
+                    tried_all.add(f["src"])
+                    again.append({**f, "edges": list(EDGES)})
+            else:
+                widened[f["src"]] = f
+                changed.add(f["src"])
+        recheck, _ = inspect_figures(load_doc(), out_dir, model, only=changed) if changed else ([], 0)
+        findings = again + recheck
+    for name in [k for k, v in crops.items() if not v]:
+        del crops[name]
+    if not crops:
+        overrides.pop("figure_crop", None)
+    save()
+    still = {f["src"] for f in findings}
+    return {"n": n, "widened": [f for src, f in widened.items() if src not in still],
+            "findings": findings, "dismissed": dismissed}
 
 
 def _caption_text(b: dict) -> str:
     return " ".join("".join(r["t"] for r in b.get("caption") or []).split())[:80]
 
 
-def report(asked: list[dict], findings: list[dict] | None, n_figures: int, model_name: str) -> str:
+def report(asked: list[dict], findings: list[dict] | None, n_figures: int, model_name: str,
+           widened: list[dict] | None = None, dismissed: list[dict] | None = None) -> str:
     """assist.md: what the model decided (to spot-check) and the figures it flagged."""
     lines = ["# Local model", "", f"Model: `{model_name}`. It can be wrong: spot-check its answers;",
              "correct any of them in `overrides.json` (your entries are never overwritten).", ""]
@@ -173,10 +258,16 @@ def report(asked: list[dict], findings: list[dict] | None, n_figures: int, model
         lines += [f"| {a['key']} | {a['answer']} |" for a in heads]
         lines.append("")
     if findings is not None:
-        lines += [f"## Figures: {n_figures} checked, {len(findings)} may be cut at an edge", "",
+        widened, dismissed = widened or [], dismissed or []
+        lines += [f"## Figures: {n_figures} checked, {len(widened)} crop(s) widened, "
+                  f"{len(findings)} still look cut", "",
                   "Only sliced edges are caught; a label left wholly outside the crop is not.", ""]
-        if findings:
-            lines += ["| page | image | caption | model |", "|---|---|---|---|"]
-            lines += [f"| {f['page']} | `{f['src']}` | {f['caption']} | {f['model'].replace('|', '/')} |"
-                      for f in findings]
+        for title, rows in (("Widened (see `figure_crop` in overrides.json)", widened),
+                            ("Still look cut after widening", findings),
+                            ("Dismissed: nothing beyond the edge the model named", dismissed)):
+            if rows:
+                lines += [f"### {title}", "", "| page | image | caption | model |", "|---|---|---|---|"]
+                lines += [f"| {f['page']} | `{f['src']}` | {f['caption']} | {f['model'].replace('|', '/')} |"
+                          for f in rows]
+                lines.append("")
     return "\n".join(lines) + "\n"

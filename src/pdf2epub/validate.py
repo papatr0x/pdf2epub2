@@ -149,7 +149,7 @@ def coverage(pdf_path: Path, params: dict, epub_path: Path) -> tuple[list[str], 
     boiler = [re.compile(x) for x in params.get("boilerplate", [])]
     src: Counter = Counter()
     doc = pymupdf.open(pdf_path)
-    for i, (page, rows) in enumerate(zip(doc, document_rows(pdf_path))):
+    for i, (page, rows) in enumerate(zip(doc, document_rows(pdf_path, params.get("font_aliases")))):
         if i in skip or i == params.get("cover_page"):
             continue
         height = page.mediabox.height
