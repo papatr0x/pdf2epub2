@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pymupdf
 
+from pdf2epub import boundaries
 from pdf2epub.model import copy_runs, plain
 from pdf2epub.textline import Row, build_runs
 
@@ -184,8 +185,10 @@ def _groups(rows: list[Row], join_lines: bool, right: float | None = None) -> li
     """Consecutive rows of the same size/font close together form one text group.
 
     With join_lines off (copyright pages) the lines keep their breaks, except where the
-    next line's first word would not have fitted before the text's right edge (`right`):
-    there the paragraph only wraps. The extra
+    next line's first word would not have fitted before the text's right edge (`right`)
+    or the sentence plainly runs on ("may be reproduced, / stored in..."): there the
+    paragraph only wraps. A long line closing a sentence before another starts a new
+    group: a paragraph of its own, not a line break. The extra
     space the typesetter put between blocks splits them into groups that record it
     ("space", in ems), so short spacers and paragraph breaks both survive.
     """
@@ -198,8 +201,11 @@ def _groups(rows: list[Row], join_lines: bool, right: float | None = None) -> li
         g = groups[-1] if groups else None
         gap = r.y0 - g["y1"] if g else 0.0
         spaced = not join_lines and gap > lead + 0.25 * size
-        if g and g["size"] == size and g["font"] == r.font and gap < 0.8 * size and not spaced:
-            if join_lines or (right is not None and _wraps(g["last"], r, right)):
+        # judged on the whole printed line so far, wraps joined ("Title: ... / Elena Bodrova & Deborah Leong.")
+        kind = boundaries.line_break(g["line"], r.text) if g and not join_lines else None
+        if g and g["size"] == size and g["font"] == r.font and gap < 0.8 * size and not spaced \
+                and kind != "paragraph":  # "...reserved by the Publisher. / The use of ...": a <p> each
+            if join_lines or kind == "sentence" or (right is not None and _wraps(g["last"], r, right)):
                 last = g["runs"][-1]
                 last["t"] = last["t"].rstrip(" ") if last["t"].strip() else last["t"]
                 if split_names(g["last"].text) and split_names(r.text):
@@ -210,13 +216,15 @@ def _groups(rows: list[Row], join_lines: bool, right: float | None = None) -> li
                     last["t"] = last["t"].rstrip()
                 else:
                     g["runs"].append({"t": " ", "s": ""})
+                g["line"] += " " + r.text
             else:
                 g["runs"].append({"t": "\n", "s": ""})
+                g["line"] = r.text
             g["runs"].extend(copy_runs(r.runs))
             g["y1"], g["x1"], g["last"] = r.y1, max(g["x1"], r.x1), r
         else:
             groups.append({"size": size, "font": r.font, "runs": copy_runs(r.runs),
-                           "y0": r.y0, "y1": r.y1, "x0": r.x0, "x1": r.x1, "last": r,
+                           "y0": r.y0, "y1": r.y1, "x0": r.x0, "x1": r.x1, "last": r, "line": r.text,
                            "space": None if join_lines else round(max(gap - lead, 0) / size, 2)})
     return groups
 

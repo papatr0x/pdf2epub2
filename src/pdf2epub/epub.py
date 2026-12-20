@@ -44,6 +44,8 @@ ul { margin: 0.4em 0; padding-left: 1.5em; list-style-type: disc; }
 ul li { margin: 0.3em 0; text-align: left; }
 p.runin { text-indent: -1.2em; padding-left: 1.2em; margin-top: 0.4em; }
 p.item { text-indent: -1.1em; padding-left: 1.1em; text-align: left; margin: 0.3em 0; }
+p.item-more { text-indent: 0; padding-left: 1.1em; text-align: left; margin: 0.3em 0; }
+li p.item-more { padding-left: 0; margin: 0.3em 0 0; }
 p.attrib { text-indent: 0; text-align: right; }
 p.signature { text-indent: 0; text-align: right; margin: 1.2em 0; }
 table.data { border-collapse: collapse; margin: 1em auto; border-top: 1px solid; border-bottom: 1px solid; }
@@ -360,7 +362,11 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
             if not in_list:
                 parts.append("<ul>")
                 in_list = True
-            parts.append(f"<li>{runs_html(b['runs'], sid)}</li>".replace("\n", "<br/>"))
+            body = runs_html(b["runs"], sid).replace("\n", "<br/>")
+            if b.get("cls") == "item-more" and parts[-1].endswith("</li>"):  # another paragraph of the item
+                parts[-1] = parts[-1][:-len("</li>")] + f'<p class="item-more">{body}</p></li>'
+            else:
+                parts.append(f"<li>{body}</li>")
         elif b["t"] == "p":
             classes = [c for c in (b.get("cls"), "spaced" if b.get("space") is True else "") if c and c != "quote"]
             attr = f' class="{" ".join(classes)}"' if classes else ""

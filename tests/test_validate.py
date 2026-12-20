@@ -1,0 +1,83 @@
+"""Validation checks on the built EPUB: reader settings and kept line breaks."""
+
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from pdf2epub.validate import line_breaks, reader_overrides
+
+
+def epub(css: str = "", body: str = "<p>Text.</p>", extra: dict | None = None) -> Path:
+    path = Path(tempfile.mkdtemp()) / "t.epub"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("OEBPS/style.css", css)
+        z.writestr("OEBPS/text/s01.xhtml", f"<html><body>{body}</body></html>")
+        for name, data in (extra or {}).items():
+            z.writestr(name, data)
+    return path
+
+
+class ReaderSettings(unittest.TestCase):
+    def test_relative_styles_and_hairline_borders_pass(self):
+        css = ("p { text-indent: 1.2em; margin: 0.4em 0; } table { border-top: 1px solid; } "
+               "sup, sub { font-size: 0.6em; } blockquote { font-size: 0.92em; }")
+        body = '<p class="fm" style="font-size: 0.75em; margin: 1.1em 0 0">x</p><img style="width: 20em"/>'
+        self.assertEqual(reader_overrides(epub(css, body)), [])
+
+    def test_embedded_font_is_caught(self):
+        found = reader_overrides(epub("@font-face { src: url(a.otf); }", extra={"OEBPS/fonts/a.otf": "x"}))
+        self.assertTrue(any("font file" in f for f in found))
+        self.assertTrue(any("@font-face" in f for f in found))
+
+    def test_font_family_is_caught_in_css_and_style(self):
+        self.assertTrue(reader_overrides(epub("body { font-family: Palatino; }")))
+        self.assertTrue(reader_overrides(epub(body='<p style="font-family: serif">x</p>')))
+
+    def test_absolute_sizes_positions_and_backgrounds_are_caught(self):
+        for css in ("p { width: 300px; }", "p { font-size: 10pt; }", "div { position: absolute; }",
+                    "p { background-color: white; }"):
+            with self.subTest(css=css):
+                self.assertTrue(reader_overrides(epub(css)))
+
+    def test_tiny_running_text_is_caught(self):
+        self.assertTrue(reader_overrides(epub("p.note { font-size: 0.6em; }")))
+        self.assertTrue(reader_overrides(epub(body='<p style="font-size: 55%">x</p>')))
+
+
+class KeptLineBreaks(unittest.TestCase):
+    def test_wrapped_copyright_lines_are_inside_a_sentence(self):
+        # Tao's copyright page kept the printed lines of one sentence
+        html = ("<p>All rights reserved. No part of this publication may be reproduced,<br/>"
+                "stored in a retrieval system, or transmitted, in any form or by any means,<br/>"
+                "without the prior permission in writing of Oxford University Press</p>")
+        inside, between = line_breaks([html])
+        self.assertEqual(len(inside), 2)
+        self.assertEqual(between, [])
+
+    def test_line_ending_in_a_little_word_is_inside_a_sentence(self):
+        # Tao's epigraph attribution broken inside the title of the work
+        html = ("<p class=\"attrib\"><em>Bernard le Bovier de Fontenelle</em>, 1729, ‘Preface sur "
+                "l’Utilite des<br/>Mathematiques et la Physique’, translated by F. Cajori</p>")
+        self.assertEqual(len(line_breaks([html])[0]), 1)
+
+    def test_paragraphs_joined_by_a_break_are_between_sentences(self):
+        # Springer copyright: two paragraphs in one <p>
+        html = ("<p>© Springer-Verlag London 2014, all rights for translation reserved by the publisher.<br/>"
+                "The use of general descriptive names in this publication does not imply anything.</p>")
+        inside, between = line_breaks([html])
+        self.assertEqual((len(inside), len(between)), (0, 1))
+
+    def test_short_set_lines_are_left_alone(self):
+        # an address and a signature: each line was set on its own
+        address = "<p>Justin Zobel<br/>Department of Computing<br/>and Information Systems<br/>Australia</p>"
+        signature = "<p class=\"signature\">Prof. Claes Wohlin,<br/>Prof. Per Runeson, and<br/>Dr. Anders Wesslén</p>"
+        self.assertEqual(line_breaks([address, signature]), ([], []))
+
+    def test_title_label_over_title_is_left_alone(self):
+        self.assertEqual(line_breaks(["<h1><span class=\"kicker\">Chapter 1</span><br/>Introduction</h1>"]),
+                         ([], []))
+
+
+if __name__ == "__main__":
+    unittest.main()

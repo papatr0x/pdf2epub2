@@ -6,7 +6,11 @@ cases that are not yet settled in ``overrides.json``. Decisions are written to
 
     {"hyphenation": {"power-brokers": "keep", "ter-ritories": "join"},
      "heading_case": {"the hitler time": "The Hitler time"},
-     "text_replace": [{"find": "wrong", "replace": "right"}]}
+     "text_replace": [{"find": "wrong", "replace": "right"}],
+     "boundaries": {"…sophistication, robustness | to flexibility, all in…": "join"}}
+
+``boundaries`` overrides the geometry's call on a paragraph break that reads as one
+sentence (see ``boundaries.py``); its keys are listed by validation.
 """
 
 from __future__ import annotations
@@ -38,7 +42,7 @@ def render(cases: list[dict], overrides: dict) -> str:
         lines += [
             "## Line-end hyphens not found in the book's vocabulary",
             "",
-            "Default: `join` (soft hyphen). Use `keep` for real compounds (e.g. `power-brokers`).",
+            "Default: `keep` (a compound). Use `join` where the typesetter split one word (e.g. `ter-ritories`).",
             "",
             "| key | page | context | default |",
             "|---|---|---|---|",

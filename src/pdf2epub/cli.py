@@ -66,7 +66,7 @@ def stage_analyze(p: Paths, force: bool = True) -> None:
     print(f"[analyze] {p.params}")
 
 
-def stage_extract(p: Paths, drop_filler: bool = False) -> None:
+def stage_extract(p: Paths, drop_filler: bool = True) -> None:
     from pdf2epub.extract import extract
     from pdf2epub.review import load_overrides
 
@@ -104,7 +104,7 @@ def stage_decide(p: Paths, model) -> list[dict]:
     return asked
 
 
-def stage_inspect(p: Paths, model, asked: list[dict], drop_filler: bool = False) -> None:
+def stage_inspect(p: Paths, model, asked: list[dict], drop_filler: bool = True) -> None:
     """Local model checks each cropped figure; a crop it finds cut is widened and
     checked again (overrides.json, figure_crop). Writes assist.md."""
     from pdf2epub.assist import fix_crops, report
@@ -156,8 +156,12 @@ def _parser(description: str) -> argparse.ArgumentParser:
 
 
 def _filler_option(ap: argparse.ArgumentParser) -> None:
-    ap.add_argument("--drop-filler-pages", action="store_true",
-                    help="leave out pages with no text and only a recurring picture (a publisher's logo)")
+    # pages with no text and only a picture that recurs on 3+ such pages (a publisher's
+    # logo, an ornament) are left out by default; nothing else in the five test books matches
+    ap.add_argument("--keep-filler-pages", dest="drop_filler_pages", action="store_false",
+                    help="keep pages with no text and only a recurring picture (a publisher's logo)")
+    ap.add_argument("--drop-filler-pages", dest="drop_filler_pages", action="store_true",
+                    help=argparse.SUPPRESS)  # the default now; accepted for old command lines
 
 
 def _assist_options(ap: argparse.ArgumentParser, help_text: str | None = None) -> None:

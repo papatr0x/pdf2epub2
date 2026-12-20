@@ -4,6 +4,8 @@
 - Python >= 3.12, managed with `uv` (`uv add`, `uv run`). No global installs.
 - Only runtime dependency: `pymupdf`. Everything else from the standard library
   (EPUB is written with `zipfile` + string templates).
+- The EPUB never embeds fonts nor names a `font-family`: the reader's font is used.
+  Styles are kept through size, weight, slant and small caps only.
 - Optional extra `local` (`uv sync --extra local`): `mlx-vlm`, for `--assist` on
   Apple Silicon. Import it lazily, only inside `assist.py`; the converter and the
   tests must run without it.
@@ -19,11 +21,13 @@ src/pdf2epub/
   frontmatter.py # title/copyright/dedication pages: roles (analyze) and layouts (extract)
   vector.py     # line-art figure regions (clusters of drawings), shared by analyze/extract/validate
   review.py     # stage 3: ambiguous cases -> review.md; reads overrides.json
+  boundaries.py # paragraph breaks that read as one sentence: settled by the line's measure
   epub.py       # stage 4: document.json -> EPUB 3 (reflowable)
   validate.py   # stage 5: epubcheck + content checks -> validation.md
   model.py      # run helpers and JSON I/O shared between stages
   assist.py     # local model (--assist): review cases -> overrides.json, figure check -> assist.md
   excerpts.py   # regression checks on the hard pages of each book (tests/excerpts.json)
+  compare.py    # whole books against a baseline (compare/base/), a short report
 out/<book>/     # working files; overrides.json holds model/hand decisions (the EPUB goes next to the PDF)
 ```
 
@@ -90,3 +94,9 @@ when less than 99% of the PDF's words and numbers reach the EPUB.
 - When a new case comes up (a bug fixed, a new kind of page), add its page to
   `tests/excerpts.json`, then `make`, `run`, `accept`.
 - `excerpts/` holds book pages and text: it stays out of git.
+- Before a change lands, `uv run pdf2epub-compare run` converts the five books whole
+  (~25 s, no model, decisions from `compare/saved/out/<book>/overrides.json`) and prints
+  per book the pages changed against `compare/base/` and the validation figures that
+  moved; `pdf2epub-compare show BOOK PAGE...` gives the block diff. `compare/base/` is
+  the `v1-baseline` tag's output; `compare/saved/` keeps the EPUBs made before the
+  refactor. Rebuild the base with `pdf2epub-compare base` only on purpose.

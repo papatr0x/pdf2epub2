@@ -146,6 +146,14 @@
           "check": "table"
         },
         {
+          "page": 85,
+          "check": "paragraph whose last line fills the measure runs on after the page break ('n = 3, 4, 6 and / compute Y'): one paragraph"
+        },
+        {
+          "page": 86,
+          "check": "continuation of the paragraph from the page before"
+        },
+        {
           "page": 112,
           "check": "references with hanging indent"
         },
@@ -258,6 +266,10 @@
         {
           "page": 127,
           "check": "short centred line taken as a display"
+        },
+        {
+          "page": 153,
+          "check": "p138: an item's second paragraph ('To make peer tutoring work...') is a paragraph of the item, set apart"
         },
         {
           "page": 165,
@@ -381,8 +393,16 @@
           "check": "ruled table whose rows are mostly one cell (Table 5.4): wide gaps between two-cell rows, bottom rule far below"
         },
         {
+          "page": 96,
+          "check": "p74 Fig. 6.1: the lines run up to 'Experiment objective'; the crop widens to take the label in, which stays out of the text"
+        },
+        {
           "page": 97,
           "check": "two figures on one page, each with its own caption (Fig. 6.2, 6.3)"
+        },
+        {
+          "page": 105,
+          "check": "goal template set line by line ('Analyze ... / for the purpose of ...'): short lines stay apart"
         },
         {
           "page": 107,
@@ -497,6 +517,10 @@
           "check": "Fig. 13.5 side caption sharing its first line with the diagram's top labels: labels kept in the picture"
         },
         {
+          "page": 210,
+          "check": "paragraph after a bullet item: its first line indented, the next at the margin, is not the item's turnover; 'results are / presented' one paragraph"
+        },
+        {
           "page": 220,
           "check": "Pred. Size / Pred. Time descriptions; the indented paragraph after them is not one"
         },
@@ -530,8 +554,20 @@
           "check": "run-in descriptions ('Statistical.  Identify...'): turnover lines indented like a paragraph stay in the item"
         },
         {
+          "page": 50,
+          "check": "p40: each bulleted question, then its answer as a further paragraph of the item"
+        },
+        {
           "page": 71,
           "check": "example passage set in on both sides, first line a hair deeper, is one quote"
+        },
+        {
+          "page": 85,
+          "check": "quotation set in on both sides runs over the page break: joined, measured against its own right edge"
+        },
+        {
+          "page": 86,
+          "check": "end of the quotation from the page before"
         },
         {
           "page": 105,
@@ -544,6 +580,10 @@
         {
           "page": 159,
           "check": "O(log² n) inside note 2 is an exponent, not a ref"
+        },
+        {
+          "page": 184,
+          "check": "run-in terms in bold italic without a full stop ('Record', 'Inform', 'Persuade or convince'): one item each, turnovers kept in"
         },
         {
           "page": 186,
