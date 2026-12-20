@@ -46,5 +46,7 @@ uv run pdf2epub "<file>.pdf"                 # all stages (reuses params.json)
 uv run pdf2epub "<file>.pdf" --reanalyze     # recompute params.json
 uv run pdf2epub "<file>.pdf" --from extract  # start at a given stage
 uv run pdf2epub-analyze|extract|review|build|validate "<file>.pdf"
+uv run python -m unittest discover tests     # unit tests (standard library only)
 ```
-Validation runs `tools/epubcheck-*/epubcheck.jar` automatically when present.
+Validation runs `tools/epubcheck-*/epubcheck.jar` automatically when present, and fails
+when less than 99% of the PDF's words and numbers reach the EPUB.

@@ -65,6 +65,9 @@ def stage_extract(p: Paths) -> None:
     from pdf2epub.extract import extract
     from pdf2epub.review import load_overrides
 
+    if not p.params.exists():
+        sys.exit(f"error: {p.params} not found: run the analyze stage first (pdf2epub without --from)")
+
     doc, review = extract(p.pdf, read_json(p.params), load_overrides(p.overrides), p.dir)
     write_json(p.document, doc)
     write_json(p.review_json, review)
@@ -90,11 +93,12 @@ def stage_build(p: Paths) -> None:
 
 
 def stage_validate(p: Paths) -> bool:
-    from pdf2epub.validate import validate
+    from pdf2epub.validate import SKIPPED, validate
 
     ok, report = validate(read_json(p.document), p.epub, p.pdf, read_json(p.params))
     p.validation.write_text(report, encoding="utf-8")
-    print(f"[validate] {'OK' if ok else 'ERRORS'} -> {p.validation}")
+    status = "ERRORS" if not ok else ("OK (epubcheck skipped: not installed)" if SKIPPED in report else "OK")
+    print(f"[validate] {status} -> {p.validation}")
     return ok
 
 

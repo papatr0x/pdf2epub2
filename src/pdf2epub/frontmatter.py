@@ -5,7 +5,7 @@ so it can be corrected by hand. `build_pages` (run by extract) turns the kept pa
 simple line-based layouts that preserve their relative type sizes; glyph logos (e.g. a
 publisher's logo set in a symbol font) are captured as images, horizontal rules as <hr>.
 
-Roles: title, copyright, dedication -> kept as front pages;
+Roles: blurb (publisher's description), title, copyright, dedication -> kept as front pages;
        halftitle, blank, contents  -> dropped (the EPUB has its own navigation).
 """
 
@@ -19,11 +19,12 @@ import pymupdf
 from pdf2epub.model import copy_runs, plain
 from pdf2epub.textline import Row
 
-KEEP = ("title", "copyright", "dedication")
+KEEP = ("blurb", "title", "copyright", "dedication")
 CONTENTS = re.compile(r"^(table of )?contents$|^contenidos?$|^índice general$|^inhalt(sverzeichnis)?$", re.I)
 COPYRIGHT = re.compile(r"©|\bISBN\b|all rights reserved|todos los derechos", re.I)
 BLANK = re.compile(r"^(this page )?(is )?intentionally (left )?blank\.?$", re.I)
 FRONT_MAX_ROWS = 60      # a front page is short; a body page has many body-font rows
+FRONT_SCAN = 20          # pages searched for the copyright and contents pages
 TITLE_MAX_ROWS = 15
 DEDICATION_MAX_ROWS = 8
 
@@ -39,20 +40,29 @@ def _body_rows(rows: list[Row], body_size: float, body_font: str) -> int:
 def detect(pages: list[tuple[int, list[Row]]], body_size: float, body_font: str,
            heading_min: float, cover: int | None) -> dict[str, str]:
     """Roles for the pages before the first page of running body text."""
+    # a copyright or contents page further on means the front matter reaches it, even past
+    # a page of running text before it (e.g. the publisher's blurb before the half-title)
+    reach = max((pno for pno, rows in pages[:FRONT_SCAN] if _copyright(rows) or _contents_head(rows, heading_min)),
+                default=-1)
     front: list[tuple[int, list[Row]]] = []
+    roles: dict[int, str] = {}
     for pno, rows in pages:
         if _body_rows(rows, body_size, body_font) >= 15 or len(rows) > FRONT_MAX_ROWS:
-            break
+            if pno >= reach:
+                break
+            if not (_copyright(rows) or _contents_head(rows, heading_min)):
+                roles[pno] = "blurb"
         if pno != cover:
             front.append((pno, [r for r in rows if r.horizontal]))
-    roles: dict[int, str] = {}
     for pno, rows in front:
         text = " ".join(r.text.strip() for r in rows).strip()
+        if pno in roles:
+            continue
         if not text or BLANK.match(text):
             roles[pno] = "blank"
-        elif COPYRIGHT.search(text):
+        elif _copyright(rows):
             roles[pno] = "copyright"
-        elif any(r.size >= heading_min and CONTENTS.match(r.text.strip()) for r in rows):
+        elif _contents_head(rows, heading_min) or (roles.get(pno - 1) == "contents" and _toc_like(rows)):
             roles[pno] = "contents"
     candidates = [(max(r.size for r in rows), pno) for pno, rows in front
                   if pno not in roles and len(rows) <= TITLE_MAX_ROWS
@@ -69,6 +79,20 @@ def detect(pages: list[tuple[int, list[Row]]], body_size: float, body_font: str,
         if pno not in roles and len(rows) <= DEDICATION_MAX_ROWS and all(r.size < heading_min for r in rows):
             roles[pno] = "dedication"
     return {str(p): roles[p] for p in sorted(roles)}
+
+
+def _copyright(rows: list[Row]) -> bool:
+    return bool(COPYRIGHT.search(" ".join(r.text for r in rows)))
+
+
+def _contents_head(rows: list[Row], heading_min: float) -> bool:
+    return any(r.size >= heading_min and CONTENTS.match(r.text.strip()) for r in rows)
+
+
+def _toc_like(rows: list[Row]) -> bool:
+    """Most lines end with a page number: a contents page continued without its heading."""
+    text = [r for r in rows if r.horizontal and any(c.isalnum() for c in r.text)]
+    return bool(text) and sum(bool(re.search(r"(\d+|\b[ivxlc]+)\s*$", r.text)) for r in text) >= 0.5 * len(text)
 
 
 def title_from_page(rows: list[Row]) -> tuple[str, str]:
@@ -106,7 +130,13 @@ def _groups(rows: list[Row], join_lines: bool) -> list[dict]:
         spaced = not join_lines and gap > lead + 0.25 * size
         if g and g["size"] == size and g["font"] == r.font and gap < 0.8 * size and not spaced:
             if join_lines:
-                g["runs"].append({"t": " ", "s": ""})
+                last = g["runs"][-1]
+                if last["t"].rstrip().endswith("\xad"):  # a word split by a soft hyphen
+                    last["t"] = last["t"].rstrip()[:-1]
+                elif last["t"].rstrip().endswith("-"):  # "cultural-|historical" stays one word
+                    last["t"] = last["t"].rstrip()
+                else:
+                    g["runs"].append({"t": " ", "s": ""})
             else:
                 g["runs"].append({"t": "\n", "s": ""})
             g["runs"].extend(copy_runs(r.runs))

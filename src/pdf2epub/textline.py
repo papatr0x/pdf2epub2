@@ -28,6 +28,9 @@ ACCENTS = {
 }
 DOTLESS = {"ı": "i", "ȷ": "j"}
 LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"})
+# control characters are layout (a tab after a list number, a leader before a page number
+# in a contents page, a stray line feed) and XML forbids most: they become spaces
+CONTROLS = {k: " " for k in range(32)}
 SMALL_CAPS_FONT = re.compile(r"(SC|SmallCaps|-Caps)$|SC[-_]|SmCp", re.IGNORECASE)
 
 SCRIPT_SHIFT = 0.1  # baseline shift (fraction of glyph size) that means sup/sub
@@ -367,7 +370,8 @@ def build_runs(chars: list[Char]) -> list[Run]:
 def _build_runs(chars: list[Char]) -> list[Run]:
     runs: list[Run] = []
     for c in chars:
-        add_run(runs, c.c.translate(LIGATURES), "" if c.c.isspace() else c.style)
+        t = c.c.translate(LIGATURES).translate(CONTROLS)
+        add_run(runs, t, "" if t.isspace() else c.style)
     for r in runs:  # small-caps digits are just old-style figures
         if r["s"] == "sc" and not any(ch.isalpha() for ch in r["t"]):
             r["s"] = ""

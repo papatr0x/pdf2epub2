@@ -5,7 +5,7 @@ Output structure::
     {"metadata": {...}, "cover": {"src": "images/cover.jpg", "w": 1086, "h": 1700},
      "sections": [{"id", "title", "label", "blocks": [...], "notes": [...]}]}
 
-Block types: ``h1`` / ``h2`` (runs), ``p`` (runs, cls), ``fig`` (images, caption).
+Block types: ``h1`` / ``h2`` / ``h3`` / ``h4`` (runs), ``p`` (runs, cls), ``fig`` (images, caption).
 Ambiguous decisions (line-end hyphens not resolvable from the book's own
 vocabulary, letter-spaced rows...) are collected in ``review.json``.
 """
@@ -27,10 +27,20 @@ from pdf2epub.vector import figure_regions, is_label, page_art
 PROSE_WORD = re.compile(r"(?<!\S)[a-z]{4,}[,.;:]?(?!\S)")
 BOX_LABEL = re.compile(r"\s*(Exercise|Problem|Example|Theorem|Lemma|Proposition|Corollary|Definition|Remark|Note)\s+\d+(\.\d+)*\b", re.I)
 INDEX_LOCATOR_END = re.compile(r"(\d|\b[ivxlc]+)\s*$")  # an index line ending with its page numbers
+SOFT_BREAKS_MIN = 20  # line-end soft hyphens that show the book marks its word breaks that way
+URL_BREAK = r"(https?:|www\.)\S*[/.\-_]"  # a web address broken at the end of a line
+BIBLIO_TITLE = re.compile(r"^(references|bibliography|works cited|sources|literature)$", re.I)
 INDEX_TITLE = re.compile(r"^(general |subject )?index$", re.I)
 EQ_TAG = re.compile(r"\(\d+\)\s*$")
 MATH_FONT = re.compile(r"^(MT(SYN|MI|EX)|CM(MI|SY|EX)|MSAM|MSBM|Symbol|MathematicalPi)", re.I)
-ITEM_START = re.compile(r"\s*(?:[•◦▪‣]|\((?:[a-z]|[ivx]{1,4}|\d{1,2})\))\s")
+PAREN_ITEM = re.compile(r"\s*\(")  # an item marker in parentheses, which a reference can look like
+ITEM_START = re.compile(r"\s*(?:[•◦▪‣◆♦●■]|\((?:[a-z]|[ivx]{1,4}|\d{1,2})\))\s")
+TAB_ITEM = re.compile(r"\s*(?:\d{1,2}|[a-z])\.?\t")  # "1.<tab>", "a.<tab>": the tab sets the hanging indent
+
+
+def is_item(r: Row) -> bool:
+    """Does the row open a list item ("• ...", "(a) ...", "1.<tab>...")?"""
+    return bool(ITEM_START.match(r.text) or TAB_ITEM.match("".join(c.c for c in r.chars)))
 
 WORD = re.compile(r"[^\W\d_]+(?:[’'-][^\W\d_]+)*")
 
@@ -159,6 +169,7 @@ class Extractor:
         self.caption_re = re.compile(params["caption_regex"])
         self.boiler_re = [re.compile(x) for x in params["boilerplate"]]
         self.boiler_styles = {(s["font"], s["size"]) for s in params.get("boilerplate_styles", [])}
+        self.head_levels = {(h["font"], h["size"]): h["level"] for h in params.get("section_heads", [])}
         self.hyphen_overrides = {k.lower(): v for k, v in overrides.get("hyphenation", {}).items()}
         self.suffixes = set(params.get("hyphen_suffixes", []))
         self.review: dict[str, dict] = {}
@@ -190,6 +201,9 @@ class Extractor:
         all_rows = {i: rows for i, rows in rows_by_page.items() if i not in skip and i != cover}
         self.vocab = self._vocabulary(all_rows)
         self.compound_parts = Counter(part for w, n in self.vocab.items() if "-" in w for part in w.split("-"))
+        # a book that marks its word breaks with soft hyphens prints "-" only where the word has one
+        soft = sum(r.text.rstrip().endswith("\xad") for rows in all_rows.values() for r in rows)
+        self.soft_breaks = soft >= SOFT_BREAKS_MIN
         cover_src = self._save_cover(cover) if cover is not None else None
         front = frontmatter.build_pages(self.doc, rows_by_page, front_roles, self.p["body_size"],
                                         self.p["image_dpi"], self.img_dir)
@@ -265,6 +279,13 @@ class Extractor:
 
         items: list[tuple[float, str, object]] = [(f.y, "fig", f) for f in figures]
         kinds = {id(r): self._classify(r, left, right, last_body_y) for r in rows}
+        for r in self._body_quotes(rows, kinds, left, right, box_of):
+            kinds[id(r)] = "small"  # laid out like a quotation in small type
+        if BIBLIO_TITLE.match(self._page_title(rows, kinds)):
+            left = min((r.x0 for r in rows if kinds[id(r)] == "body"), default=left)
+            for r in rows:  # entries with a hanging indent, as in a bibliography in small type
+                if kinds[id(r)] == "body":
+                    kinds[id(r)] = "small"
         for blk in self._display_blocks(pno, page, rows, kinds, left, right, box_of):
             items.append((blk.y0, blk.kind, blk))
             for r in blk.rows:
@@ -316,6 +337,45 @@ class Extractor:
                 obj.block.setdefault("box", box_id)
             k += 1
 
+    def _body_quotes(self, rows: list[Row], kinds: dict, left: float, right: float,
+                     box_of: dict) -> list[Row]:
+        """Block quotations set in body type: two or more consecutive lines indented on
+        both sides (same left edge inside the text block, right edge short of the margin),
+        plus a flush-right source line under them."""
+        indent, pitch = self.p["para_indent"], self.p["line_pitch"]
+        body = sorted((r for r in rows if kinds[id(r)] == "body" and id(r) not in box_of), key=lambda r: r.y0)
+        quoted: list[Row] = []
+        k = 0
+        while k < len(body):
+            first = body[k]
+            run = [first]
+            above = body[k - 1] if k else None
+            # lines hanging under a list item ("2. Take an example... / and discuss...") continue it
+            under_item = above is not None and is_item(above) and first.y0 - above.y1 < 0.6 * pitch
+            if left + 0.5 * indent < first.x0 < left + 3 * indent and not is_item(first):
+                while k + len(run) < len(body):
+                    nxt = body[k + len(run)]
+                    if abs(nxt.x0 - first.x0) > 1 or nxt.y0 - run[-1].y1 > 0.6 * pitch:
+                        break
+                    run.append(nxt)
+            edge = max(r.x1 for r in run)
+            if len(run) >= 2 and not under_item and edge < right - 0.5 * indent \
+                    and all(abs(r.x1 - edge) < 2 for r in run[:-1]):
+                quoted += run
+                nxt = body[k + len(run)] if k + len(run) < len(body) else None
+                if nxt is not None and abs(nxt.x1 - edge) < 2 and nxt.x0 > first.x0 + 4 * nxt.size \
+                        and nxt.y0 - run[-1].y1 < 0.6 * pitch:
+                    quoted.append(nxt)  # "(Robbins, 2005, p. 140)"
+                    run.append(nxt)
+            k += len(run)
+        return quoted
+
+    def _page_title(self, rows: list[Row], kinds: dict) -> str:
+        """Title of the section this page belongs to: a chapter title on the page, else
+        the title of the section that is open."""
+        heads = [r.text for r in rows if kinds.get(id(r)) == "h1"]
+        return (heads[0] if heads else (self.sections[-1].title if self.sections else "")).strip()
+
     def _index_page(self, items: list) -> bool:
         """A page of the back-of-book index (the section titled "Index")."""
         heads = [obj.text for _, kind, obj in items if kind == "h1"]
@@ -360,8 +420,7 @@ class Extractor:
                 # the deepest indent is either a turnover line or a sub-sub-entry: an entry
                 # line that already ended with its page numbers is not continued
                 if deep and last is not None and not gap and not INDEX_LOCATOR_END.search(self._index_tail):
-                    add_run(last["runs"], " ", "")  # turnover line
-                    last["runs"].extend(copy_runs(r.runs))
+                    self._append_line_raw(last["runs"], copy_runs(r.runs))  # turnover line ("self-|regulation")
                     self._index_tail = r.text
                     continue
                 self._index_tail = r.text
@@ -408,6 +467,9 @@ class Extractor:
             return "note"
         if re.fullmatch(r"\d+", text) and r.size >= p["chapter_number_min_size"]:
             return "chapnum"
+        level = self.head_levels.get((r.font, r.size))
+        if level and any(ch.isalpha() for ch in text):
+            return f"h{level}"  # a section heading style (set mid-page, see analyze)
         if r.size >= p["heading_min_size"]:
             return "h1"
         center_off = abs((r.x0 + r.x1) / 2 - (left + right) / 2)
@@ -460,11 +522,19 @@ class Extractor:
         inside the text block, grouped while they touch vertically."""
         indent, pitch = self.p["para_indent"], self.p["line_pitch"]
         free = [r for r in rows if kinds[id(r)] in ("body", "small") and id(r) not in box_of
-                and r.horizontal and not ITEM_START.match(r.text)]
+                and r.horizontal and not is_item(r)]
         tables = self._tables(page, free, right - left)
         in_table = {id(r) for t in tables for r in t.rows}
         free = [r for r in free if id(r) not in in_table]
-        seeds = [r for r in free if kinds[id(r)] == "body" and r.x0 > left + 2 * indent]
+        # lines hanging under a list item, or ending a word split at the line above, are not displays
+        flow = sorted((r for r in rows if kinds[id(r)] == "body"), key=lambda r: r.y0)
+        held: set[int] = set()
+        for above, r in zip(flow, flow[1:]):
+            continues = (is_item(above) or re.search(r"[\xad-]\s*$", above.text)
+                         or (id(above) in held and abs(r.x0 - above.x0) < 1))  # the item's next lines
+            if r.y0 - above.y1 < 0.6 * pitch and continues:
+                held.add(id(r))
+        seeds = [r for r in free if kinds[id(r)] == "body" and r.x0 > left + 2 * indent and id(r) not in held]
         strokes = [pymupdf.Rect(d["rect"]) + (0, -0.5, 0, 0.5) for d in page.get_drawings()
                    if d["rect"].height <= 1.5 and d["rect"].width < 0.9 * (right - left)]
         groups: list[list[Row]] = []
@@ -648,25 +718,40 @@ class Extractor:
         self._emit({"t": "h1", "runs": copy_runs(r.runs), "label": sec.label, "_page": pno})
         self.after_break = False
 
-    def _on_h2(self, r: Row, left: float, right: float, pno: int) -> None:
+    def _on_h2(self, r: Row, left: float, right: float, pno: int, tag: str = "h2") -> None:
         self._close_para()
         self._flush_figs()
         blocks = _content(self._section().blocks)
         last = blocks[-1] if blocks else None
-        if (last and last["t"] == "h2" and last.get("_page") == pno
-                and r.y0 - last["_y1"] < 0.8 * self.p["line_pitch"]):
+        if (last and last["t"] == tag and last.get("_page") == pno
+                and r.y0 - last["_y1"] < 0.8 * self.p["line_pitch"] + max(r.size - self.p["body_size"], 0)):
             self._append_line(last["runs"], r.runs)  # heading wrapped over two lines
             last["_y1"] = r.y1
             return
-        self._emit({"t": "h2", "runs": copy_runs(r.runs), "_page": pno, "_y1": r.y1})
+        block = {"t": tag, "runs": copy_runs(r.runs), "_page": pno, "_y1": r.y1}
+        if (r.font, r.size) in self.head_levels:
+            block["style"] = "sized"  # set in its own size and face, flush left (not small caps)
+        self._emit(block)
         self.after_break = False
+
+    def _on_h3(self, r: Row, left: float, right: float, pno: int) -> None:
+        self._on_h2(r, left, right, pno, "h3")
+
+    def _on_h4(self, r: Row, left: float, right: float, pno: int) -> None:
+        self._on_h2(r, left, right, pno, "h4")
 
     def _on_body(self, r: Row, left: float, right: float, pno: int) -> None:
         offset = r.x0 - left
         indented = 0.5 * self.p["para_indent"] <= offset <= 3 * self.p["para_indent"]
         gap = self._gap_before(r, pno)
+        above = self.prev_row
         self.prev_row = (pno, r.y1, r.x1, right, r.size, r.text.rstrip()[-1:])
-        if ITEM_START.match(r.text):  # "• ..." / "(a) ..." opens a list item
+        # "(8) as it did with (7)": a reference that a full line of running text wraps onto
+        # is not a list item (those follow a short line, a gap, or stand indented)
+        wrapped = (PAREN_ITEM.match(r.text) and self.cur is not None and self.cur["cls"] in ("", "noindent")
+                   and not gap and not indented and above is not None
+                   and above[2] >= above[3] - 2 * above[4] and above[5] not in ".:;!?")
+        if is_item(r) and not wrapped:  # "• ..." / "(a) ..." opens a list item
             self._close_para()
             self.cur = {"t": "p", "cls": "item", "runs": self._refs(copy_runs(r.runs))}
             self.item_x = r.x0
@@ -684,7 +769,7 @@ class Extractor:
         self._close_para()
         content = _content(self._section().blocks)
         prev = content[-1]["t"] if content else "h1"
-        cls = "" if indented or prev in ("h1", "h2") else ("noindent" if self.after_break or gap else "")
+        cls = "" if indented or prev in ("h1", "h2", "h3", "h4") else ("noindent" if self.after_break or gap else "")
         self.cur = {"t": "p", "cls": cls, "runs": self._refs(copy_runs(r.runs))}
         self.after_break = False
 
@@ -817,15 +902,28 @@ class Extractor:
         if not runs:
             runs.extend(new)
             return
+        tail = plain(runs[-2:])
+        if re.search(r"[-–—\xad]\s+$", tail) or re.search(URL_BREAK + r"\s+$", tail):  # stray spaces after a line-end mark
+            while len(runs) > 1 and runs[-1]["s"] != "ref" and runs[-1]["t"].isspace():
+                runs.pop()  # (the spaces may form a run of their own, after an italic title)
+            runs[-1]["t"] = runs[-1]["t"].rstrip()
         prev = runs[-1]["t"]
         head = new[0]["t"].lstrip()
-        m = re.search(r"([^\W\d_]+(?:-[^\W\d_]+)*)-$", prev)
+        if prev.endswith("\xad"):  # a soft hyphen marks where the typesetter split the word
+            runs[-1]["t"] = prev[:-1]
+            new[0]["t"] = head
+            self.stats["hyphen_soft"] += 1
+        m = None if prev.endswith("\xad") else re.search(r"([^\W\d_]+(?:-[^\W\d_]+)*)-$", prev)
         n = re.match(r"([^\W\d_]+)", head)
         if m and n and head[:1].islower():
             joined = self._dehyphenate(m.group(1), n.group(1), prev, head, pno)
             if joined:
                 runs[-1]["t"] = prev[:-1]
             new[0]["t"] = head
+        elif prev.endswith("\xad") or (re.search(r"\w[-–—]$", prev) and head[:1].isalnum()):
+            new[0]["t"] = head  # "Austro-|Hungarian", "post-|1945", "1914–|18": the mark stays, no space
+        elif re.search(URL_BREAK + "$", prev):
+            new[0]["t"] = head  # a URL broken after "/" or "." goes on without a space
         elif not prev.endswith((" ", " ")) and not head.startswith(" "):
             add_run(runs, " ", runs[-1]["s"] if runs[-1]["s"] != "ref" else "")
         for r in new:
@@ -840,6 +938,9 @@ class Extractor:
         key = f"{last_a}-{b}".lower()
         if key in self.hyphen_overrides:
             return self.hyphen_overrides[key] == "join"
+        if self.soft_breaks:
+            self.stats["hyphen_kept"] += 1  # "child-|initiated": a real hyphen (breaks are soft hyphens)
+            return False
         joined, hyph = self.vocab[(last_a + b).lower()], self.vocab[key]
         if joined != hyph:
             self.stats["hyphen_auto"] += 1
@@ -895,7 +996,7 @@ class Extractor:
                 figures.append(Figure(info["box"].y0, [self._save_image(page, info, info["box"], f"p{pno:03d}-{k}")], [],
                                       y1=info["box"].y1))
         for f in figures:
-            num = re.match(r"\s*\S+\s+(\d+[a-z]?)", plain(f.caption))
+            num = re.match(r"\s*\S+\s+(\d+(?:\.\d+)*[a-z]?)", plain(f.caption))  # "3", "2.1"
             f.number = num.group(1) if num else ""
         return figures, consumed
 
@@ -1039,7 +1140,7 @@ def _heading_case(doc: dict, cases: dict[str, str]) -> list[dict]:
     review = []
     for sec in doc["sections"]:
         for b in sec["blocks"]:
-            if b["t"] != "h2":
+            if b["t"] != "h2" or b.get("style") == "sized":
                 continue
             text = " ".join(plain(b["runs"]).split())
             if not any(ch.isalpha() for ch in text) or any(ch.isupper() for ch in text):

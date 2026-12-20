@@ -29,6 +29,11 @@ p { margin: 0; text-indent: 1.2em; text-align: justify; }
 h1 + p, h2 + p, p.noindent, figure + p { text-indent: 0; }
 .sc { font-variant: small-caps; }
 h2 .sc, h2 { font-variant: small-caps; letter-spacing: 0.04em; }
+h2.sized, h3, h4 { font-variant: normal; letter-spacing: 0; text-align: left; font-weight: bold; }
+h2.sized { font-size: 1.25em; margin: 1.6em 0 0.6em; }
+h3 { font-size: 1.1em; margin: 1.3em 0 0.5em; }
+h4 { font-size: 1em; font-weight: normal; font-style: italic; margin: 1em 0 0.4em; }
+h3 + p, h4 + p { text-indent: 0; }
 blockquote { margin: 0.8em 2em; font-size: 0.92em; }
 blockquote p { text-indent: 0; text-align: left; }
 p.small { font-size: 0.92em; text-indent: 0; text-align: left; margin-top: 0.3em; }
@@ -118,16 +123,19 @@ def pagebreak_html(label: str) -> str:
     return f'<span epub:type="pagebreak" role="doc-pagebreak" id="{page_id(label)}" aria-label="{n}"></span>'
 
 
-# the page numbers that end an index entry: "14–18", "9, 11–13", "ix"
-LOCATORS = re.compile(r"(?<=\s)((?:\d+|[ivx]+)(?:–\d+)?(?:, (?:\d+|[ivx]+)(?:–\d+)?)*)\s*$")
-LOCATOR = re.compile(r"(\d+|[ivx]+)(–\d+)?")
+# page numbers in an index entry: "14–18", "9, 11–13", "ix", "188 – 189" (thin spaces
+# around the dash); a list of them ends the entry or one of its run-in sub-entries
+# ("characteristics of 25–27; concept of 24–27")
+_PAGE = r"(?:\d+|[ivx]+)(?:[\u2009\u200a ]?[–-][\u2009\u200a ]?\d+)?"
+# a list ends the entry, or a sub-entry: before ";" or before ", <words>" ("in learning
+# activity 241, ways to promote 247")
+LOCATORS = re.compile(rf"(?<=\s)({_PAGE}(?:,\s?{_PAGE})*)(?=\s*(?:;|$|,\s*(?![\divx])))")
+LOCATORS_END = re.compile(rf"(?<=\s)({_PAGE}(?:,\s?{_PAGE})*)\s*$")
+LOCATOR = re.compile(r"(\d+|[ivx]+)([\u2009\u200a ]?[–-][\u2009\u200a ]?\d+)?")
 
 
 def link_locators(html: str, pages: dict[str, str], missing: list[str] | None = None) -> str:
-    """Turn the page numbers ending an index entry into links (a range links to its start)."""
-    m = LOCATORS.search(html)
-    if not m or "<" in m.group(1):
-        return html
+    """Turn the page numbers of an index entry into links (a range links to its start)."""
 
     def link(t: re.Match) -> str:
         href = pages.get(t.group(1))
@@ -137,7 +145,36 @@ def link_locators(html: str, pages: dict[str, str], missing: list[str] | None = 
             return t.group(0)
         return f'<a href="{href}">{t.group(0)}</a>'
 
-    return html[:m.start(1)] + LOCATOR.sub(link, m.group(1)) + html[m.end(1):]
+    out, at = [], 0
+    for m in LOCATORS.finditer(html):
+        out.append(html[at:m.start(1)])
+        out.append(LOCATOR.sub(link, m.group(1)))
+        at = m.end(1)
+    return "".join(out) + html[at:]
+
+
+def index_terms(blocks: list[dict]) -> set[str]:
+    """What each index entry names, without its page numbers ("powers of 2" for
+    "powers of 2 16–18")."""
+    terms = set()
+    for b in blocks:
+        if b["t"] == "ix":
+            text = " ".join(plain(b["runs"]).split())
+            m = LOCATORS_END.search(text)
+            if m and text[:m.start(1)].strip():
+                terms.add(text[:m.start(1)].strip())
+    return terms
+
+
+def index_entry_html(b: dict, sid: str, pages: dict[str, str], terms: set[str],
+                     missing: list[str] | None = None) -> str:
+    """An index entry with its page numbers linked. A heading such as "powers of 2" ends
+    in a number that is not a page: it is known because other entries name the same
+    term in full and then give their pages ("powers of 2 16–18")."""
+    html = runs_html(b["runs"], sid)
+    if " ".join(plain(b["runs"]).split()) in terms:
+        return html
+    return link_locators(html, pages, missing)
 
 
 def page_targets(doc: dict, hrefs: dict[str, str]) -> dict[str, str]:
@@ -190,7 +227,7 @@ def runs_html(runs: list[Run], sec_id: str = "") -> str:
     return "".join(out)
 
 
-FRONT_TYPES = {"title": "titlepage", "copyright": "copyright-page", "dedication": "dedication"}
+FRONT_TYPES = {"blurb": "preamble", "title": "titlepage", "copyright": "copyright-page", "dedication": "dedication"}
 
 
 def front_html(fp: dict) -> str:
@@ -224,6 +261,7 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
     fig_ids: set[str] = set()
     box = None
     in_index = False
+    terms = index_terms(sec["blocks"])
     for b in sec["blocks"]:
         if b["t"] == "pb":  # a page starts here: mark it inside whatever is open
             parts.append(pagebreak_html(b["n"]))
@@ -247,8 +285,10 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
         if b["t"] == "h1":
             label = f'<span class="chapnum">{escape(b["label"])}.</span> ' if b.get("label") else ""
             parts.append(f'<h1 id="{sid}">{label}{runs_html(b["runs"], sid)}</h1>')
-        elif b["t"] == "h2":
-            parts.append(f'<h2 id="{b["id"]}">{runs_html(b["runs"], sid)}</h2>')
+        elif b["t"] in ("h2", "h3", "h4"):
+            hid = f' id="{b["id"]}"' if b.get("id") else ""
+            cls = ' class="sized"' if b.get("style") == "sized" else ""
+            parts.append(f'<{b["t"]}{hid}{cls}>{runs_html(b["runs"], sid)}</{b["t"]}>')
         elif b["t"] == "p":
             cls = b.get("cls")
             attr = f' class="{cls}"' if cls and cls != "quote" else ""
@@ -258,9 +298,8 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
             parts.append(table_html(b, sid))
         elif b["t"] == "ix":
             cls = f'ix{b["level"]}' + (" gap" if b.get("gap") else "")
-            html = runs_html(b["runs"], sid)
-            if pages is not None:  # links go from the text file to the page's own file
-                html = link_locators(html, {k: "../" + v for k, v in pages.items()})
+            # links go from the text file to the page's own file
+            html = index_entry_html(b, sid, {k: "../" + v for k, v in (pages or {}).items()}, terms)
             parts.append(f'<p class="{cls}">{html}</p>')
         elif b["t"] == "eq":
             im = b["img"]
@@ -528,6 +567,7 @@ def epub_text(epub_path: Path) -> str:
     """Plain text of all XHTML documents (used by validation)."""
     with zipfile.ZipFile(epub_path) as z:
         html = " ".join(z.read(n).decode() for n in z.namelist() if n.startswith("OEBPS/text/"))
-    html = re.sub(r'<img [^>]*alt="([^"]*)"[^>]*>', r" \1 ", html)  # equation images carry their text
+    # equation images carry their text; a figure's alt only repeats its caption
+    html = re.sub(r'<p class="eq"><img [^>]*alt="([^"]*)"[^>]*>', r" \1 ", html)
     html = re.sub(r"</?(em|strong|span|sup|sub|a)\b[^>]*>", "", html)  # inline tags never split words
     return re.sub(r"<[^>]+>", " ", html)

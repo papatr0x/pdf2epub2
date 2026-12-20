@@ -62,6 +62,7 @@ def analyze(pdf_path: Path) -> tuple[dict, str]:
     boilerplate = _boilerplate_patterns(doc, pages)
     boilerplate_styles = _boilerplate_styles(doc, pages)
     header_ymax = _header_band(pages, body_size)
+    section_heads = _section_heads(pages, body_size, header_ymax)
     pitch = _mode([round(b.y0 - a.y0) for (pa, a), (pb, b) in zip(body, body[1:])
                    if pa == pb and 0 < b.y0 - a.y0 < 2 * body_size])
     left = {par: _mode([round(r.x0) for i, r in body if i % 2 == par]) for par in (0, 1)}
@@ -99,6 +100,7 @@ def analyze(pdf_path: Path) -> tuple[dict, str]:
         "note_size": note_size,
         "note_marker_max_size": marker_size,
         "heading_min_size": heading_min,
+        "section_heads": section_heads,
         "chapter_number_min_size": round(body_size * 2, 1),
         "caption_regex": caption_regex,
         "cover_page": cover,
@@ -199,6 +201,30 @@ def _header_band(pages: list[tuple[int, list[Row]]], body_size: float) -> float:
     return round((first_bottom + next_top) / 2, 1)
 
 
+def _section_heads(pages: list[tuple[int, list[Row]]], body_size: float, header_ymax: float) -> list[dict]:
+    """Heading styles used inside chapters, as opposed to chapter titles.
+
+    A chapter title opens a page; a section heading is set in the middle of running text
+    (body text above it on the same page). Styles larger than the body text that sit
+    mid-page on many pages are section levels: the largest is level 2 (h2), the next
+    level 3, and so on.
+    """
+    seen: dict[tuple[str, float], list[int]] = {}
+    for i, rows in pages:
+        text = [r for r in rows if r.horizontal and r.y1 > header_ymax and any(c.isalpha() for c in r.text)]
+        for r in text:
+            if r.size > body_size + 0.6:
+                mid = any(abs(q.size - body_size) <= 0.6 and q.y1 < r.y0 for q in text)
+                seen.setdefault((r.font, r.size), []).append(i if mid else -1)
+    styles = []
+    for (font, size), hits in seen.items():
+        mid_pages = {i for i in hits if i >= 0}
+        if len(mid_pages) >= 3 and len([i for i in hits if i >= 0]) >= 0.5 * len(hits):
+            styles.append((size, "Bold" in font, font))
+    styles.sort(reverse=True)
+    return [{"font": font, "size": size, "level": min(2 + k, 4)} for k, (size, _, font) in enumerate(styles)]
+
+
 def _footnote_sizes(horiz: list[tuple[int, Row]], body_size: float) -> tuple[float | None, float | None]:
     """Footnotes start with a small number followed by smaller-than-body text."""
     note_sizes, marker_sizes = [], []
@@ -215,14 +241,19 @@ def _footnote_sizes(horiz: list[tuple[int, Row]], body_size: float) -> tuple[flo
     return _mode(note_sizes), max(marker_sizes)
 
 
+# "Figure 3.", "Table 2.1.", "Figure 15.1<en space>": a number (per chapter or not) closed by
+# a point, colon or wide space, not "Table 14.1 compares..." in running text
+CAPTION_NUMBER = r"\s+\d+(?:\.\d+)*[a-z]?(?:\.(?!\d)|:|\u2002|\u2003)"
+
+
 def _caption_regex(horiz: list[tuple[int, Row]]) -> tuple[str, Counter]:
     counts: Counter = Counter()
     for _, r in horiz:
         for w in CAPTION_WORDS:
-            if re.match(re.escape(w) + r"\s+\d+[a-z]?\.", r.text.strip()):
+            if re.match(re.escape(w) + CAPTION_NUMBER, r.text.strip()):
                 counts[w] += 1
     words = [w for w, _ in counts.most_common()] or CAPTION_WORDS
-    return r"^(" + "|".join(re.escape(w) for w in words) + r")\s+\d+[a-z]?\.", counts
+    return r"^(" + "|".join(re.escape(w) for w in words) + r")" + CAPTION_NUMBER, counts
 
 
 def _cover_page(doc: pymupdf.Document, pages: list[tuple[int, list[Row]]]) -> int | None:
@@ -257,6 +288,8 @@ def _report(params: dict, sizes: Counter, captions: Counter, n_rows: int) -> str
         f"- Body text: {params['body_font']} {params['body_size']}pt, pitch {params['line_pitch']}pt, "
         f"indent {params['para_indent']}pt",
         f"- Margins left {params['left_margin']} right {params['right_margin']}",
+        "- Section headings (mid-page styles): "
+        + (", ".join(f"h{h['level']} = {h['font']} {h['size']}pt" for h in params["section_heads"]) or "none"),
         f"- Running head band: y < {params['header_ymax']}; body bottom ~{params['body_bottom']}",
         f"- Boilerplate styles: {params['boilerplate_styles']}",
         f"- Footnotes: text {params['note_size']}pt, marker <= {params['note_marker_max_size']}pt",
