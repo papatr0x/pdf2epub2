@@ -146,6 +146,7 @@ def coverage(pdf_path: Path, params: dict, epub_path: Path) -> tuple[list[str], 
     skip |= {int(p) for p, role in params.get("front_matter", {}).items()
              if role in ("halftitle", "blank", "contents")}  # dropped on purpose
     styles = {(s["font"], s["size"]) for s in params.get("boilerplate_styles", [])}
+    boiler = [re.compile(x) for x in params.get("boilerplate", [])]
     src: Counter = Counter()
     doc = pymupdf.open(pdf_path)
     for i, (page, rows) in enumerate(zip(doc, document_rows(pdf_path))):
@@ -164,6 +165,8 @@ def coverage(pdf_path: Path, params: dict, epub_path: Path) -> tuple[list[str], 
             if not r.horizontal or r.y1 <= params["header_ymax"] or (
                     (r.font, r.size) in styles and in_band(r, height)):
                 continue
+            if in_band(r, height) and any(x.match(" ".join(r.text.split())) for x in boiler):
+                continue  # running heads and publisher footers are dropped on purpose
             tokens = r.text.split()[1:-1]  # first/last may be hyphenation fragments
             src.update(w.lower() for t in tokens for w in WORD.findall(t))
     dst = Counter(w.lower() for w in WORD.findall(epub_text(epub_path)))

@@ -4,6 +4,7 @@ Run with: uv run python -m unittest discover tests
 """
 
 import unittest
+from pathlib import Path
 from collections import Counter
 
 from pdf2epub.epub import index_entry_html, index_terms, link_locators
@@ -169,6 +170,134 @@ class TitlePageAuthors(unittest.TestCase):
         from pdf2epub.frontmatter import refine_authors
         rows = self.rows("Solving Mathematical Problems", "Terence Tao", "Oxford and New York")
         self.assertEqual(refine_authors("Terence Tao", rows), ["Terence Tao"])
+
+
+def char_row(text: str, x0: float, width: float = 5.0):
+    """A row whose characters are set `width` apart from x0."""
+    from pdf2epub.textline import Char, Row, build_runs
+    chars = [Char(c, x0 + k * width, 0, x0 + (k + 1) * width, 10, 10, "Times-Roman", 0, 10) for k, c in enumerate(text)]
+    row = Row(chars, (1.0, 0.0))
+    row.runs = build_runs(chars)
+    return row
+
+
+class Descriptions(unittest.TestCase):
+    def test_term_whose_text_the_next_line_hangs_under(self):
+        from pdf2epub.extract import hang_term
+        lead = char_row("Ordinal The ordinal scale ranks the entities", 54)
+        self.assertEqual(hang_term(lead, char_row("therefore more powerful", 54 + 8 * 5), 12), "Ordinal")
+
+    def test_formula_lines_are_not_a_description(self):
+        from pdf2epub.extract import hang_term
+        lead = char_row("Y = (A1 - A1) + (A1 - A2) + more terms here", 54)
+        self.assertEqual(hang_term(lead, char_row("+ (A1 - An)", 54 + 4 * 5), 12), "")
+
+    def test_split_runs_at_the_term(self):
+        from pdf2epub.extract import split_runs
+        head, tail = split_runs([{"t": "Result 1: DBR ", "s": ""}, {"t": "not", "s": "i"}], 9)
+        self.assertEqual((plain(head), plain(tail)), ("Result 1:", " DBR not"))
+
+
+class NoteRefs(unittest.TestCase):
+    def test_superscript_without_a_note_is_an_exponent(self):
+        from pdf2epub.extract import _demote_refs
+        sec = {"blocks": [{"t": "p", "runs": [{"t": "s", "s": ""}, {"t": "2", "s": "ref"}, {"t": "1", "s": "ref"}]}],
+               "notes": [{"n": "1", "runs": []}]}
+        _demote_refs({"sections": [sec]})
+        self.assertEqual([r["s"] for r in sec["blocks"][0]["runs"]], ["", "sup", "ref"])
+
+
+class SpringerTitlePage(unittest.TestCase):
+    def test_names_set_apart_by_bullets(self):
+        from pdf2epub.frontmatter import split_names
+        self.assertEqual(split_names("Claes Wohlin \ufffd Per Runeson \ufffd Magnus C. Ohlsson"),
+                         ["Claes Wohlin", "Per Runeson", "Magnus C. Ohlsson"])
+
+
+class FrontPages(unittest.TestCase):
+    def test_symbol_glyphs_between_names_and_copyright_sign(self):
+        from pdf2epub.frontmatter import _symbols
+        runs = [{"t": "Claes Wohlin ", "s": ""}, {"t": "\ufffd", "s": "sup"}, {"t": " Per Runeson", "s": ""}]
+        _symbols(runs)
+        self.assertEqual(plain(runs), "Claes Wohlin · Per Runeson")
+        runs = [{"t": "c\ufffd Springer 2012", "s": ""}]
+        _symbols(runs)
+        self.assertEqual(plain(runs), "© Springer 2012")
+
+    def test_address_columns_are_read_one_after_the_other(self):
+        from pdf2epub.frontmatter import _column_groups
+        rows = [char_row("Ann Lee" + " " * 10 + "Bo Kim", 54), char_row("Lund" + " " * 13 + "Malmo", 54)]
+        for k, r in enumerate(rows):  # one line under the other
+            for c in r.chars:
+                c.y0, c.y1 = 10 + 12 * k, 20 + 12 * k
+        texts = [plain(g["runs"]) for _, g in sorted(_column_groups(rows, join_lines=False), key=lambda t: t[0])]
+        self.assertEqual(texts, ["Ann Lee\nLund", "Bo Kim\nMalmo"])
+
+
+class FormulaSvg(unittest.TestCase):
+    def test_inline_svg_takes_the_text_colour_and_unique_ids(self):
+        import tempfile
+        from pdf2epub import epub
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="x" width="9" height="9" viewBox="0 0 9 9">\n'
+               '<defs>\n<path id="font_1" d="M0 0"/>\n</defs>\n'
+               '<use xlink:href="#font_1" fill="#131413"/>\n<path d="M1 1" fill="#0000ff"/>\n</svg>\n')
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "images").mkdir()
+            (Path(d) / "images" / "p001-m0.svg").write_text(svg)
+            epub.SVG_ROOT[:] = [Path(d)]
+            html = epub.inline_svg("images/p001-m0.svg", "M'", "height: 1em", "math")
+        self.assertNotIn("\n", html)
+        self.assertIn('fill="currentColor"', html)
+        self.assertIn('fill="#0000ff"', html)  # coloured ink keeps its colour
+        self.assertNotIn("#131413", html)
+        self.assertIn('id="p001-m0-font_1"', html)
+        self.assertIn('href="#p001-m0-font_1"', html)
+        self.assertNotIn("inkscape", html)
+
+
+class Tables(unittest.TestCase):
+    def test_tex_math_italic_period_and_comma(self):
+        from pdf2epub.textline import _tex_math
+        self.assertEqual(_tex_math(":", "MT2MIT"), ".")
+        self.assertEqual(_tex_math(";", "CMMI10"), ",")
+        self.assertEqual(_tex_math(":", "Times-Roman"), ":")
+
+    def test_grid_of_lines_is_read_as_a_table(self):
+        import types
+        import pymupdf
+        from pdf2epub.textline import page_rows
+        doc = pymupdf.open()
+        page = doc.new_page(width=300, height=200)
+        for y in (20, 40, 90):  # the frame, the header rule, the foot
+            page.draw_line((20, y), (280, y), width=0.5)
+        for x in (20, 150, 280):
+            page.draw_line((x, 20), (x, 90), width=0.5)
+        page.insert_text((25, 33), "Stage", fontname="hebo", fontsize=9)
+        page.insert_text((155, 33), "Accomplishments", fontname="hebo", fontsize=9)
+        page.insert_text((25, 53), "Infancy", fontsize=9)
+        page.insert_text((155, 53), "Attachment", fontsize=9)
+        page.insert_text((155, 66), "Object-oriented ", fontsize=9)
+        page.insert_text((155, 79), "actions", fontsize=9)
+        rows = page_rows(page)
+        fake = types.SimpleNamespace(stats={}, _strip_runs=Extractor._strip_runs)
+        consumed: set[int] = set()
+        table = Extractor._grid_table(fake, page, pymupdf.Rect(20, 20, 280, 90), rows, consumed)
+        self.assertIsNotNone(table)
+        self.assertTrue(table["rows"][0].get("head"))
+        self.assertEqual([plain(c) for c in table["rows"][1]["cells"]],
+                         ["Infancy", "Attachment\nObject-oriented actions"])  # an item per line; a wrap joined
+        self.assertEqual(len(consumed), len(rows))
+
+    def test_spanning_header_cells_and_cell_breaks(self):
+        from pdf2epub.epub import table_html
+        block = {"t": "table", "grid": True, "align": ["l", "l", "l"], "rows": [
+            {"head": True, "cells": [[{"t": "Factor A", "s": ""}], [], []], "span": [3, 0, 0]},
+            {"cells": [[{"t": "a\nb", "s": ""}], [{"t": "1", "s": ""}], [{"t": "2", "s": ""}]]}]}
+        html = table_html(block, "s1")
+        self.assertIn('colspan="3"', html)
+        self.assertEqual(html.count("<th"), 1)
+        self.assertIn("a<br/>b", html)
+        self.assertIn('class="data grid"', html)
 
 
 if __name__ == "__main__":

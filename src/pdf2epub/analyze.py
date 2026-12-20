@@ -71,17 +71,32 @@ def analyze(pdf_path: Path) -> tuple[dict, str]:
                     if 0.3 * body_size < round(r.x0) - left[i % 2] < 3 * body_size] or [round(body_size)])
     body_bottom = sorted(r.y1 for _, r in body)[int(len(body) * 0.98)]
 
-    note_size, marker_size = _footnote_sizes(horiz, body_size)
+    note_size, marker_size = _footnote_sizes(horiz, body_size, body_bottom)
     caption_regex, caption_counts = _caption_regex([(i, r) for i, rows in pages for r in rows])
     vector_pages = [i for (i, rows), p in zip(pages, doc) if figure_regions(p, rows, VECTOR_MIN_SEGMENTS)]
     cover = _cover_page(doc, pages)
     meta = _metadata(doc, pdf_path, body)
+    from_file = meta.pop("from_file")
     heading_min = round(body_size * 1.25, 1)
     front = frontmatter.detect(pages, body_size, body_font, heading_min, cover)
     title_page = next((int(p) for p, role in front.items() if role == "title"), None)
     if title_page is not None:
-        meta["title"] = frontmatter.refine_title(meta["title"], pages[title_page][1])
-        authors = frontmatter.refine_authors(meta["author"], pages[title_page][1])
+        tp_rows = pages[title_page][1]
+        authors = [meta["author"]]
+        if from_file:  # the PDF names no title: the file name may, or else the title page
+            main, sub = frontmatter.title_from_page(tp_rows)
+            title_size = max((r.size for r in tp_rows if main and r.text.strip() and r.text.strip() in main), default=0)
+            if main and frontmatter.refine_title(meta["title"], tp_rows) == meta["title"]:
+                sub_rows = [r for r in tp_rows if r.text.strip() and r.text.strip() in sub]
+                if sub and not any(frontmatter.split_names(r.text) for r in sub_rows):  # not the authors
+                    main = f"{main}: {sub}"
+                meta["title"] = main
+            if meta["author"] == "Unknown":
+                authors = frontmatter.authors_from_page(tp_rows, title_size) or authors
+        meta["title"] = frontmatter.refine_title(meta["title"], tp_rows)
+        if len(authors) == 1 and authors[0] != "Unknown":
+            authors = frontmatter.refine_authors(authors[0], tp_rows)
+        meta["author"] = authors[0]
         if len(authors) > 1:
             meta["authors"] = authors
             meta["author"] = " and ".join([", ".join(authors[:-1]), authors[-1]])
@@ -149,15 +164,22 @@ def _normalize(text: str) -> str:
 def _boilerplate_patterns(doc: pymupdf.Document, pages: list[tuple[int, list[Row]]]) -> list[str]:
     """Text repeated in the top/bottom bands of many pages (publisher footers, running heads)."""
     counts: Counter = Counter()
+    stamped: Counter = Counter()  # on pages whose margin carries a copyright line
     for (i, rows), page in zip(pages, doc):
         h = page.mediabox.height  # text coordinates ignore /Rotate
         seen = {_normalize(r.text) for r in rows if r.horizontal and in_band(r, h)}
         counts.update(seen)
+        for top in (True, False):  # the copyright line's own margin, top or bottom
+            side = {_normalize(r.text) for r in rows if r.horizontal and in_band(r, h) and (r.y1 < 0.12 * h) == top}
+            if any(COPYRIGHT_MARK.search(t) for t in side):
+                stamped.update(side)
     threshold = max(3, 0.2 * doc.page_count)
+    # a chapter's opening page may carry the publisher's footer ("..., DOI ..., © Springer"):
+    # a few pages are enough when the footer names the copyright
     return [
         "^" + re.escape(t).replace("\\#", "#").replace("#", r"\d+") + "$"
         for t, n in counts.most_common()
-        if n >= threshold and re.search(r"[A-Za-z]", t)
+        if (n >= threshold or stamped[t] >= 3) and re.search(r"[A-Za-z]", t)
     ]
 
 
@@ -229,25 +251,34 @@ def _section_heads(pages: list[tuple[int, list[Row]]], body_size: float, header_
     return [{"font": font, "size": size, "level": min(2 + k, 4)} for k, (size, _, font) in enumerate(styles)]
 
 
-def _footnote_sizes(horiz: list[tuple[int, Row]], body_size: float) -> tuple[float | None, float | None]:
-    """Footnotes start with a small number followed by smaller-than-body text."""
-    note_sizes, marker_sizes = [], []
+def _footnote_sizes(horiz: list[tuple[int, Row]], body_size: float,
+                    body_bottom: float) -> tuple[float | None, float | None]:
+    """Footnotes start with a small number followed by smaller-than-body text. Notes whose
+    marker is smaller than their text, set in the lower part of the page, are surer than
+    rows that only start with a small number (a diagram's "8.1 Context selection")."""
+    found: list[tuple[float, float]] = []
+    sure: list[tuple[float, float]] = []
     for _, r in horiz:
         first = r.chars[0]
         if not first.c.isdigit() or first.size >= 0.8 * body_size:
             continue
         rest = [c.size for c in r.chars if c.c.isalpha()]
         if len(rest) > 10:
-            note_sizes.append(round(statistics.mode(rest), 1))
-            marker_sizes.append(round(first.size, 1))
-    if not note_sizes:
+            text = statistics.mode(rest)
+            found.append((round(text, 1), round(first.size, 1)))
+            if first.size < 0.85 * text and r.y0 > NOTE_ZONE * body_bottom:
+                sure.append(found[-1])
+    pick = sure if len(sure) >= NOTES_MIN else found
+    if not pick:
         return None, None
-    return _mode(note_sizes), max(marker_sizes)
+    return _mode([t for t, _ in pick]), max(m for _, m in pick)
 
 
 # "Figure 3.", "Table 2.1.", "Figure 15.1<en space>": a number (per chapter or not) closed by
 # a point, colon or wide space, not "Table 14.1 compares..." in running text
-CAPTION_NUMBER = r"\s+\d+(?:\.\d+)*[a-z]?(?:\.(?!\d)|:|\u2002|\u2003)"
+NOTE_ZONE, NOTES_MIN = 0.6, 5  # sure footnotes: below this share of the text block, how many
+COPYRIGHT_MARK = re.compile(r"©|\bDOI\b|\bISBN\b")
+CAPTION_NUMBER = r"\s+(?:[A-Z]\.)?\d+(?:\.\d+)*[a-z]?(?:\.(?!\d)|:|\u2002|\u2003)"
 
 
 def _caption_regex(horiz: list[tuple[int, Row]]) -> tuple[str, Counter]:
@@ -276,11 +307,13 @@ def _metadata(doc: pymupdf.Document, pdf_path: Path, body: list[tuple[int, Row]]
         title = ""
     # "Title -- Author.pdf"; " _ " stands for a ":" that file systems disallow
     parts = [p.strip().replace(" _ ", ": ") for p in pdf_path.stem.split(" -- ")]
+    from_file = not title
     title = title or parts[0]
     author = author or (parts[1] if len(parts) > 1 else "Unknown")
     words = Counter(w.lower() for _, r in body[:2000] for w in re.findall(r"[^\W\d_]+", r.text))
     lang = max(STOPWORDS, key=lambda k: sum(words[w] for w in STOPWORDS[k]))
-    return {"title": title, "author": author, "language": lang}
+    return {"title": title, "author": author, "language": lang, "from_file": from_file}
+
 
 
 def _report(params: dict, sizes: Counter, captions: Counter, n_rows: int) -> str:

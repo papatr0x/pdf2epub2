@@ -37,6 +37,8 @@ h3 + p, h4 + p { text-indent: 0; }
 blockquote { margin: 0.8em 2em; font-size: 0.92em; }
 blockquote p { text-indent: 0; text-align: left; }
 p.spaced { margin-top: 1em; }
+p.hang { text-indent: -4em; margin-left: 4em; margin-top: 0.3em; }
+span.term { margin-right: 0.4em; }
 p.small { font-size: 0.92em; text-indent: 0; text-align: left; margin-top: 0.3em; }
 ul { margin: 0.4em 0; padding-left: 1.5em; list-style-type: disc; }
 ul li { margin: 0.3em 0; text-align: left; }
@@ -49,6 +51,7 @@ table.data td, table.data th { padding: 0.1em 0.6em; text-align: left; vertical-
 table.data .r { text-align: right; }
 table.data tr.headend th { border-bottom: 1px solid; }
 table.data tr.rule td { border-top: 1px solid; }
+table.grid td, table.grid th { border: 1px solid; vertical-align: top; }
 p.eq { text-indent: 0; text-align: center; margin: 0.8em 0; }
 div.index p { text-indent: -1.5em; padding-left: 1.5em; margin: 0; text-align: left; font-size: 0.9em; }
 div.index p.ix1 { padding-left: 2.5em; }
@@ -56,6 +59,7 @@ div.index p.ix2 { padding-left: 3.5em; }
 div.index p.gap { margin-top: 0.9em; }
 p.eq .eqno { float: right; margin-left: 1em; }
 p.eq img { max-width: 100%; height: auto; vertical-align: middle; }
+svg.eq { max-width: 100%; vertical-align: middle; }
 div.box { border: 1px solid; padding: 0.4em 0.7em; margin: 1em 0; }
 div.box p:first-child { text-indent: 0; }
 p.biblio { font-size: 0.92em; text-indent: -1.5em; padding-left: 1.5em; text-align: left; margin-top: 0.25em; }
@@ -65,7 +69,7 @@ figcaption { font-size: 0.85em; margin-top: 0.4em; text-align: left; }
 a.noteref { text-decoration: none; }
 sup, sub { font-size: 0.7em; line-height: 0; }
 em.ic { padding-right: 0.1em; }
-section.footnotes { margin-top: 2em; border-top: 1px solid #888; padding-top: 0.5em; font-size: 0.85em; }
+section.footnotes { margin-top: 2em; font-size: 0.85em; }
 aside.footnote p { text-indent: 0; margin: 0.4em 0; text-align: left; }
 .titlepage { text-align: center; margin-top: 25%; }
 .titlepage h1 { margin-bottom: 0.5em; }
@@ -192,6 +196,40 @@ def page_targets(doc: dict, hrefs: dict[str, str]) -> dict[str, str]:
     return out
 
 
+SVG_ROOT: list[Path] = []  # where build() reads formula SVGs from
+
+
+def _dark(colour: str) -> bool:
+    c = colour.lstrip("#")
+    if len(c) == 3:
+        c = "".join(ch * 2 for ch in c)
+    r, g, b = (int(c[k:k + 2], 16) for k in (0, 2, 4))
+    return max(r, g, b) - min(r, g, b) < 40 and max(r, g, b) < 110  # black or dark grey, not a colour
+
+
+def inline_svg(src: str, alt: str, style: str, cls: str) -> str:
+    """A formula's SVG set into the text: dark ink takes the text's colour, so it reads
+    on light and dark backgrounds alike; ids are made unique to the formula."""
+    svg = (SVG_ROOT[0] / src).read_text()
+    svg = re.sub(r"\s*\n\s*", " ", svg[svg.index("<svg"):]).replace("> <", "><")  # no line breaks: text turns them into <br/>
+    pre = re.sub(r"\W", "-", Path(src).stem)
+    svg = re.sub(r'\s+xmlns:inkscape="[^"]*"|\s+inkscape:\w+="[^"]*"', "", svg)
+    svg = re.sub(r'\bid="([^"]+)"', rf'id="{pre}-\1"', svg)
+    svg = re.sub(r'(url\(#|href="#)([^)"]+)', rf"\g<1>{pre}-\2", svg)
+    svg = re.sub(r'\b(fill|stroke)="(#[0-9a-fA-F]{3,6})"',
+                 lambda m: f'{m.group(1)}="currentColor"' if _dark(m.group(2)) else m.group(0), svg)
+    svg = re.sub(r'\s(width|height)="[^"]*"', "", svg, count=2)
+    # ink with no colour of its own is drawn black by default: give it the text's colour too
+    head = f'<svg class="{cls}" role="img" aria-label="{escape(alt)}" style="{style}" fill="currentColor"'
+    svg = head + svg[len("<svg"):]
+    return svg.replace(">", f"><title>{escape(alt)}</title>", 1).strip()
+
+
+def _aspect(src: str) -> float:
+    m = re.search(r'viewBox="[\d.\-]+ [\d.\-]+ ([\d.]+) ([\d.]+)"', (SVG_ROOT[0] / src).read_text()[:600])
+    return float(m.group(1)) / float(m.group(2)) if m and float(m.group(2)) else 1.0
+
+
 def runs_html(runs: list[Run], sec_id: str = "") -> str:
     out = []
     for k, r in enumerate(runs):
@@ -212,6 +250,14 @@ def runs_html(runs: list[Run], sec_id: str = "") -> str:
             continue
         if s == "pb":
             out.append(pagebreak_html(r["n"]))
+            continue
+        if s == "math" and r["src"].endswith(".svg") and SVG_ROOT:
+            w = round(r["h"] * _aspect(r["src"]), 2)
+            out.append(inline_svg(r["src"], r["t"], f'height: {r["h"]}em; width: {w}em; vertical-align: {r["va"]}em', "math"))
+            continue
+        if s == "math":  # a formula the PDF's text scrambles, shown as set
+            out.append(f'<img class="math" src="../{escape(r["src"])}" alt="{escape(r["t"])}" '
+                       f'style="height: {r["h"]}em; vertical-align: {r["va"]}em"/>')
             continue
         if s == "ref":
             nid = escape(r.get("id", r["t"]))
@@ -295,7 +341,14 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
         in_quote = is_quote
         if b["t"] == "h1":
             label = f'<span class="chapnum">{escape(b["label"])}.</span> ' if b.get("label") else ""
-            parts.append(f'<h1 id="{sid}">{label}{runs_html(b["runs"], sid)}</h1>')
+            runs = b["runs"]
+            cut = next((k for k, r in enumerate(runs) if r["t"] == "\n"), None) if b.get("kicker") else None
+            if cut is not None:  # the label line above the title, smaller, as set
+                title = (f'<span class="kicker" style="font-size: {b["kicker"]}em">{runs_html(runs[:cut], sid)}</span>'
+                         f'<br/>{runs_html(runs[cut + 1:], sid)}')
+            else:
+                title = runs_html(runs, sid)
+            parts.append(f'<h1 id="{sid}">{label}{title}</h1>')
         elif b["t"] in ("h2", "h3", "h4"):
             hid = f' id="{b["id"]}"' if b.get("id") else ""
             cls = ' class="sized"' if b.get("style") == "sized" else ""
@@ -309,8 +362,11 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
             classes = [c for c in (b.get("cls"), "spaced" if b.get("space") is True else "") if c and c != "quote"]
             attr = f' class="{" ".join(classes)}"' if classes else ""
             tag = f'<span class="eqno">{escape(b["tag"])}</span>' if b.get("tag") else ""
-            parts.append(f"<p{attr}>{runs_html(b['runs'], sid)}{tag}</p>".replace("\n", "<br/>"))
+            term = f'<span class="term">{runs_html(b["term"], sid)}</span> ' if b.get("term") else ""
+            parts.append(f"<p{attr}>{term}{runs_html(b['runs'], sid)}{tag}</p>".replace("\n", "<br/>"))
         elif b["t"] == "table":
+            if b.get("caption"):  # a side caption, set before the table as captions above it are
+                parts.append(f'<p class="small">{runs_html(b["caption"], sid)}</p>')
             parts.append(table_html(b, sid))
         elif b["t"] == "ix":
             cls = f'ix{b["level"]}' + (" gap" if b.get("gap") else "")
@@ -319,6 +375,11 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
             parts.append(f'<p class="{cls}">{html}</p>')
         elif b["t"] == "eq":
             im = b["img"]
+            if im["src"].endswith(".svg") and SVG_ROOT:
+                h = round(im["width_em"] / _aspect(im["src"]), 2)
+                style = f'width: {im["width_em"]}em; height: {h}em'
+                parts.append(f'<p class="eq">{inline_svg(im["src"], b["alt"], style, "eq")}</p>')
+                continue
             parts.append(f'<p class="eq"><img src="../{escape(im["src"])}" alt="{escape(b["alt"])}" '
                          f'style="width: {im["width_em"]}em"/></p>')
         elif b["t"] == "fig":
@@ -383,6 +444,7 @@ def _assign_ids(doc: dict) -> None:
 
 def build(doc: dict, out_dir: Path, epub_path: Path) -> Path:
     _assign_ids(doc)
+    SVG_ROOT[:] = [out_dir]
     meta = doc["metadata"]
     lang = meta.get("language", "en")
     title = meta["title"]
@@ -431,7 +493,9 @@ def build(doc: dict, out_dir: Path, epub_path: Path) -> Path:
         toc.append((f"{href}#{sec['id']}", label, subs))
 
     images = sorted({im["src"] for s in doc["sections"] for b in s["blocks"] if b["t"] == "fig" for im in b["images"]}
-                    | {b["img"]["src"] for s in doc["sections"] for b in s["blocks"] if b["t"] == "eq"})
+                    | {b["img"]["src"] for s in doc["sections"] for b in s["blocks"] if b["t"] == "eq"}
+                    | set(_math_srcs(doc["sections"])))
+    images = [src for src in images if not src.endswith(".svg")]  # formulas are set into the text
     cover_src = cover["src"] if cover else None
     if cover_src:
         images.append(cover_src)
@@ -439,7 +503,8 @@ def build(doc: dict, out_dir: Path, epub_path: Path) -> Path:
 
     files["OEBPS/nav.xhtml"] = _nav(toc, lang, title, has_cover=bool(cover), pages=pages)
     files["OEBPS/toc.ncx"] = _ncx(toc, book_id, title)
-    files["OEBPS/content.opf"] = _opf(meta, book_id, modified, spine, images, cover_src)
+    with_svg = {href for _, href in spine if "<svg" in str(files.get(f"OEBPS/{href}", ""))}
+    files["OEBPS/content.opf"] = _opf(meta, book_id, modified, spine, images, cover_src, with_svg)
     files["META-INF/container.xml"] = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
@@ -475,12 +540,12 @@ def _media_type(path: str) -> str:
 
 
 def _opf(meta: dict, book_id: str, modified: str, spine: list[tuple[str, str]],
-         images: list[str], cover: str | None) -> str:
+         images: list[str], cover: str | None, with_svg: set[str] = frozenset()) -> str:
     items = ['<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
              '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>',
              '<item id="css" href="css/style.css" media-type="text/css"/>']
     items += [f'<item id="x-{sid}" href="{href}" media-type="application/xhtml+xml"'
-              f'{" properties=\"svg\"" if sid == "cover" else ""}/>' for sid, href in spine]
+              f'{" properties=\"svg\"" if sid == "cover" or href in with_svg else ""}/>' for sid, href in spine]
     for k, src in enumerate(images):
         props = ' properties="cover-image"' if src == cover else ""
         iid = "cover-img" if src == cover else f"img{k:03d}"
@@ -572,15 +637,29 @@ def _ncx(toc: list, book_id: str, title: str) -> str:
 def table_html(b: dict, sid: str) -> str:
     rows = b["rows"]
     last_head = max((k for k, r in enumerate(rows) if r.get("head")), default=-1)
-    out = ['<table class="data">']
+    out = ['<table class="data grid">' if b.get("grid") else '<table class="data">']
     for k, r in enumerate(rows):
         tag = "th" if r.get("head") else "td"
         cls = "headend" if k == last_head else ("rule" if r.get("rule") else "")
-        cells = "\n".join(f'<{tag}{" class=\"r\"" if a == "r" else ""}>{runs_html(c, sid)}</{tag}>'
-                           for c, a in zip(r["cells"], b["align"]))
+        span = r.get("span") or [1] * len(r["cells"])
+        cells = "\n".join(f'<{tag}{f" colspan=\"{n}\"" if n > 1 else ""}{" class=\"r\"" if a == "r" and n == 1 else ""}>'
+                           f'{runs_html(c, sid).replace(chr(10), "<br/>")}</{tag}>'
+                           for c, a, n in zip(r["cells"], b["align"], span) if n)  # 0: under a cell spanning it
         out.append(f'<tr{f" class=\"{cls}\"" if cls else ""}>\n{cells}\n</tr>')
     out.append("</table>")
     return "\n".join(out)
+
+
+def _math_srcs(node: object):
+    """Images of inline formulas, wherever their runs sit (paragraphs, tables, notes)."""
+    if isinstance(node, dict):
+        if node.get("s") == "math":
+            yield node["src"]
+        for v in node.values():
+            yield from _math_srcs(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _math_srcs(v)
 
 
 def epub_text(epub_path: Path) -> str:
@@ -589,5 +668,7 @@ def epub_text(epub_path: Path) -> str:
         html = " ".join(z.read(n).decode() for n in z.namelist() if n.startswith("OEBPS/text/"))
     # equation images carry their text; a figure's alt only repeats its caption
     html = re.sub(r'<p class="eq"><img [^>]*alt="([^"]*)"[^>]*>', r" \1 ", html)
+    html = re.sub(r'<img class="math" [^>]*alt="([^"]*)"[^>]*>', r" \1 ", html)
+    html = re.sub(r'<svg class="(?:math|eq)"[^>]*aria-label="([^"]*)".*?</svg>', r" \1 ", html, flags=re.S)
     html = re.sub(r"</?(em|strong|span|sup|sub|a)\b[^>]*>", "", html)  # inline tags never split words
     return re.sub(r"<[^>]+>", " ", html)

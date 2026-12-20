@@ -21,21 +21,31 @@ import pymupdf
 
 from pdf2epub import frontmatter
 from pdf2epub.model import Run, add_run, copy_runs, plain
-from pdf2epub.textline import Row, build_runs, document_rows
+from pdf2epub.textline import Char, Row, build_runs, document_rows, page_rows
 from pdf2epub.vector import figure_regions, is_label, page_art
 
 PROSE_WORD = re.compile(r"(?<!\S)[a-z]{4,}[,.;:]?(?!\S)")
 BOX_LABEL = re.compile(r"\s*(Exercise|Problem|Example|Theorem|Lemma|Proposition|Corollary|Definition|Remark|Note)\s+\d+(\.\d+)*\b", re.I)
 INDEX_LOCATOR_END = re.compile(r"(\d|\b[ivxlc]+)\s*$")  # an index line ending with its page numbers
+TERM = re.compile(r"[A-Z][\w./-]*(?: [\w./-]+)*:?")  # "Nominal", "Pred. Size", "Result 1:"
+HANG_MAX, HANG_TERM_WORDS = 0.4, 4  # a description's term: where its text may start, its length
+INK_ASCENT, INK_DESCENT = 0.9, 0.3  # of a math glyph, in ems from its baseline
+CAPTION_GAP_EM = 3  # a wider gap in a caption line ends the caption's text
+TURNED_MIN_ROWS = 15  # turned lines on a page that make a sideways table
 FILLER_REPEATS = 3  # textless pages sharing one picture before it counts as filler
 SOFT_BREAKS_MIN = 20  # line-end soft hyphens that show the book marks its word breaks that way
 URL_BREAK = r"(https?:|www\.)\S*[/.\-_]"  # a web address broken at the end of a line
+KICKER = re.compile(r"^(chapter|part|appendix|lecture|book|section)\s+[\w.]+$", re.I)  # a title's label line
 BIBLIO_TITLE = re.compile(r"^(references|bibliography|works cited|sources|literature)$", re.I)
 INDEX_TITLE = re.compile(r"^(general |subject )?index$", re.I)
 EQ_TAG = re.compile(r"\(\d+\)\s*$")
-MATH_FONT = re.compile(r"^(MT(SYN|MI|EX)|CM(MI|SY|EX)|MSAM|MSBM|Symbol|MathematicalPi)", re.I)
+MATH_FONT = re.compile(r"^(MT(SYN|MI|EX)|MT2(B?MIT|SY.|EX.)|CM(MI|SY|EX)|MSAM|MSBM|Symbol|MathematicalPi)", re.I)
+SYMBOL_FONT = re.compile(r"SY|EX", re.I)  # math symbols / big operators: no character is what it shows
 PAREN_ITEM = re.compile(r"\s*\(")  # an item marker in parentheses, which a reference can look like
 ITEM_START = re.compile(r"\s*(?:[•◦▪‣◆♦●■]|\((?:[a-z]|[ivx]{1,4}|\d{1,2})\))\s")
+CAPTION_LABEL = re.compile(r"(?:Illustration|Figure|Fig\.|Map|Plate|Table|Chart|Diagram|Exhibit|Box)"
+                           r"\s+(?:[A-Z]\.)?\d+(?:\.\d+)*[a-z]?$")  # a bold caption label, alone in its run ("Table B.5")
+NUM_ITEM = re.compile(r"\s*\d{1,2}\.\s+[A-Z]")  # "1. Analysis: ..."
 BULLET = re.compile(r"\s*[•◦▪‣◆♦●■]\s")  # the mark of an unordered list item
 TAB_ITEM = re.compile(r"\s*(?:\d{1,2}|[a-z])\.?\t")  # "1.<tab>", "a.<tab>": the tab sets the hanging indent
 
@@ -54,6 +64,7 @@ class Figure:
     caption: list[Run]
     number: str = ""
     y1: float = 0.0  # bottom edge, so that text above and below it is not split by its gap
+    table: dict | None = None  # a sideways table read as a table, shown in place of the picture
 
 
 def _content(blocks: list[dict]) -> list[dict]:
@@ -126,6 +137,7 @@ class Display:
     kind: str
     rows: list[Row]
     block: dict
+    bottom: float = 0.0  # a table's bottom rule
 
     @property
     def x0(self) -> float:
@@ -157,6 +169,38 @@ def render_unrotated(page: pymupdf.Page, clip: pymupdf.Rect, zoom: float, rotate
         page.set_rotation(original)
 
 
+def vector_snippet(doc: pymupdf.Document, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect) -> str:
+    """The region `view` of a page as SVG, glyphs drawn as paths: everything outside
+    `keep` is removed first, so the file holds only what the region shows."""
+    tmp = pymupdf.open()
+    tmp.insert_pdf(doc, from_page=pno, to_page=pno)
+    page = tmp[0]
+    full = page.mediabox
+    keep = keep & full
+    for out in (pymupdf.Rect(full.x0, full.y0, full.x1, keep.y0), pymupdf.Rect(full.x0, keep.y1, full.x1, full.y1),
+                pymupdf.Rect(full.x0, keep.y0, keep.x0, keep.y1), pymupdf.Rect(keep.x1, keep.y0, full.x1, keep.y1)):
+        if not out.is_empty:
+            page.add_redact_annot(out)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE,
+                          graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED, text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+    page.set_cropbox(view & full)
+    return page.get_svg_image(text_as_path=True)
+
+
+def _same_lines(rows: list[Row]) -> list[Row]:
+    """Rows that share a line, as one row each."""
+    out: list[Row] = []
+    for r in sorted(rows, key=lambda r: (r.y0, r.x0)):
+        prev = out[-1] if out else None
+        if prev is not None and abs(prev.y0 - r.y0) < 1 and abs(prev.y1 - r.y1) < 1 and r.x0 > prev.x1:
+            merged = Row(prev.chars + r.chars, prev.dir)
+            merged.runs = build_runs(merged.chars)
+            out[-1] = merged
+        else:
+            out.append(r)
+    return out
+
+
 def _strip_bullet(runs: list[Run]) -> None:
     """Drop the bullet mark and the space after it from the start of an item."""
     while runs and not runs[0]["t"].strip():
@@ -183,6 +227,83 @@ def hangs_under(x0: float, x1: float, last: str, r: Row, left: float, right: flo
     return bool(words) and x1 + per_char * (len(words[0]) + 1) > right
 
 
+def hang_term(lead: Row, r: Row, indent: float) -> str:
+    """The term of a description set with a hanging indent: the first line starts at the
+    margin ("Nominal The nominal scale ...") and the next starts under its text ("The")."""
+    if r.x0 < lead.x0 + 2 * indent or r.x0 > lead.x0 + HANG_MAX * (lead.x1 - lead.x0) \
+            or not r.text.strip()[:1].isalpha():
+        return ""  # words, not the pieces of a formula ("Y = ... / + ...")
+    return term_at(lead, r.x0)
+
+
+def term_at(lead: Row, x: float) -> str:
+    """The words of `lead` before the word that starts at x, if they make a term."""
+    chars = lead.chars
+    for k in range(1, len(chars)):
+        if chars[k - 1].c.isspace() and not chars[k].c.isspace() and abs(chars[k].x0 - x) < 1.5:
+            term = "".join(c.c for c in chars[:k]).strip()
+            return term if TERM.fullmatch(term) and len(term.split()) <= HANG_TERM_WORDS else ""
+    return ""
+
+
+def split_runs(runs: list[Run], n: int) -> tuple[list[Run], list[Run]]:
+    """The runs of the first n characters, and the rest."""
+    head, tail = [], []
+    for x in runs:
+        if n <= 0:
+            tail.append(dict(x))
+        elif len(x["t"]) <= n or x.get("s") in ("ref", "math"):
+            head.append(dict(x))
+            n -= len(x["t"])
+        else:
+            head.append({**x, "t": x["t"][:n]})
+            tail.append({**x, "t": x["t"][n:]})
+            n = 0
+    return head, tail
+
+
+def split_at_rules(page: pymupdf.Page, rows: list[Row], pitch: float) -> list[Row]:
+    """A line that runs from a side caption into a ruled table beside it ("data in empirical
+    strategies   Survey  Fixed  Both") is two lines: the caption's and the table's."""
+    rules = [pymupdf.Rect(d["rect"]) for d in page.get_drawings()
+             if d["rect"].height <= 1.5 and d["rect"].width >= 30]
+    if not rules:
+        return rows
+    out = []
+    for r in rows:
+        near = [ru for ru in rules if r.horizontal and ru.y0 - 2 * pitch <= r.y0 <= ru.y0 + 30 * pitch
+                and r.x0 < ru.x0 - 4 < r.x1]
+        cut = min((ru.x0 for ru in near), default=None)
+        if cut is None:
+            out.append(r)
+            continue
+        cut -= 4
+        left = [c for c in r.chars if (c.x0 + c.x1) / 2 < cut]
+        right = [c for c in r.chars if (c.x0 + c.x1) / 2 >= cut]
+        gap = min((c.x0 for c in right if not c.c.isspace()), default=cut) - \
+            max((c.x1 for c in left if not c.c.isspace()), default=cut)
+        if gap < 1.5 * r.size:  # no gutter at the table's edge: one line of text
+            out.append(r)
+            continue
+        for part in (left, right):
+            while part and part[0].c.isspace():
+                part.pop(0)
+            while part and part[-1].c.isspace():
+                part.pop()
+            if part:
+                piece = Row(part, r.dir)
+                piece.runs = build_runs(part)
+                out.append(piece)
+    return out
+
+
+def unmapped_math_fonts(rows) -> set[str]:
+    """Math fonts whose text the PDF scrambles (no ToUnicode map: "D" for "=", control
+    characters for minus signs), told by the control characters they yield."""
+    return {c.font for r in rows for c in r.chars
+            if MATH_FONT.search(c.font) and ((ord(c.c) < 32 and c.c not in "\t\n") or c.c == "\ufffd")}
+
+
 def filler_pages(doc: pymupdf.Document) -> set[int]:
     """Pages with no text whose only picture (a publisher's logo, an ornament) recurs on
     other such pages: the print layout's way of filling a blank page."""
@@ -194,6 +315,28 @@ def filler_pages(doc: pymupdf.Document) -> set[int]:
                 textless[pno] = xrefs
     seen = Counter(x for xrefs in textless.values() for x in xrefs)
     return {pno for pno, xrefs in textless.items() if seen[next(iter(xrefs))] >= FILLER_REPEATS}
+
+
+def book_context(all_rows: dict[int, list[Row]], doc: pymupdf.Document | None = None) -> dict:
+    """What the whole book says that a page alone does not: its words (for line-end
+    hyphens), whether it marks word breaks with soft hyphens, which math fonts it sets
+    without text, and its filler pages. An excerpt carries this as params["book"]."""
+    vocab: Counter = Counter()  # without line-end hyphenation fragments
+    for rows in all_rows.values():
+        continued = False
+        for r in rows:
+            text = r.text.strip()
+            if continued:  # first token is the tail of a hyphenated word
+                text = text.split(" ", 1)[1] if " " in text else ""
+            continued = text.endswith("-")
+            if continued:
+                text = text[: text.rfind(" ") + 1] if " " in text else ""
+            vocab.update(w.lower() for w in WORD.findall(text))
+    # a book that marks its word breaks with soft hyphens prints "-" only where the word has one
+    soft = sum(r.text.rstrip().endswith("\xad") for rows in all_rows.values() for r in rows)
+    return {"vocabulary": dict(vocab), "soft_breaks": soft >= SOFT_BREAKS_MIN,
+            "math_fonts": sorted(unmapped_math_fonts(r for rows in all_rows.values() for r in rows)),
+            "filler_pages": sorted(filler_pages(doc)) if doc is not None else []}
 
 
 class Extractor:
@@ -227,9 +370,17 @@ class Extractor:
         self.prev_row: tuple | None = None  # (page, y1, x1, right, size, last char) of the last body row
         self.fig_spans: list[tuple[float, float]] = []  # vertical extent of this page's figures
         self.item_x: float | None = None  # x0 of the open list item's marker
+        self.lead: tuple | None = None  # (page, first row) of the open paragraph
+        self.hang_x = 0.0  # where the open description's text lines start
+        self.lead_left = 0.0
+        self.note_page = -2  # the last page with footnotes
+        self.term_x = 0.0  # where the open description's term starts
+        self.last_body: tuple | None = None  # (page, row) of the last body line
+        self.closed: tuple | None = None  # (block, first row, left) of the last paragraph closed
         self._index_tail = ""  # text of the last index line read
         self.page_labels = page_labels(self.doc, self.p)
-        self.filler_pages = filler_pages(self.doc) if drop_filler else set()
+        book = self.p.get("book")  # an excerpt carries what its whole book says (see excerpts.py)
+        self.filler_pages = (set(book["filler_pages"]) if book else filler_pages(self.doc)) if drop_filler else set()
         self.pb_inline: str | None = None  # page number to mark where the open paragraph continues
         self.pb_block: str | None = None  # page number to mark before the next block
         self.open_box: tuple[str, int] | None = None  # (box id, page) of a box reaching the page foot
@@ -242,11 +393,13 @@ class Extractor:
         skip |= {int(p) for p in front_roles}  # front pages are laid out apart (or dropped)
         rows_by_page = dict(enumerate(document_rows(self.pdf_path)))
         all_rows = {i: rows for i, rows in rows_by_page.items() if i not in skip and i != cover}
-        self.vocab = self._vocabulary(all_rows)
+        book = self.p.get("book") or book_context(all_rows)
+        self.vocab = Counter(book["vocabulary"])
         self.compound_parts = Counter(part for w, n in self.vocab.items() if "-" in w for part in w.split("-"))
-        # a book that marks its word breaks with soft hyphens prints "-" only where the word has one
-        soft = sum(r.text.rstrip().endswith("\xad") for rows in all_rows.values() for r in rows)
-        self.soft_breaks = soft >= SOFT_BREAKS_MIN
+        self.soft_breaks = book["soft_breaks"]
+        self.raw_math = set(book["math_fonts"])
+        self.at: tuple = (None, 0)
+        self.math_images = 0
         cover_src = self._save_cover(cover) if cover is not None else None
         front = frontmatter.build_pages(self.doc, rows_by_page, front_roles, self.p["body_size"],
                                         self.p["image_dpi"], self.img_dir)
@@ -267,21 +420,6 @@ class Extractor:
             doc["front"] = front
         return doc, list(self.review.values())
 
-    def _vocabulary(self, all_rows: dict[int, list[Row]]) -> Counter:
-        """Word counts from the book itself, without line-end hyphenation fragments."""
-        vocab: Counter = Counter()
-        for rows in all_rows.values():
-            continued = False
-            for r in rows:
-                text = r.text.strip()
-                if continued:  # first token is the tail of a hyphenated word
-                    text = text.split(" ", 1)[1] if " " in text else ""
-                continued = text.endswith("-")
-                if continued:
-                    text = text[: text.rfind(" ") + 1] if " " in text else ""
-                vocab.update(w.lower() for w in WORD.findall(text))
-        return vocab
-
     # ------------------------------------------------------------------ pages
     def _page(self, pno: int, rows: list[Row]) -> None:
         page = self.doc[pno]
@@ -298,6 +436,12 @@ class Extractor:
             self.stats["filler_pages"] += 1  # a blank page with only the publisher's logo
             return
         rows = [r for r in rows if not self._is_boilerplate(r)]
+        rows = split_at_rules(page, rows, self.p["line_pitch"])
+        self.at = (page, pno)  # for formulas met later in the page (table cells)
+        for r in rows:
+            if self.raw_math and any(self._unmapped(c) for c in r.chars):
+                r.runs = self._math_runs(page, pno, r)  # formulas whose text the PDF scrambles
+        rows = self._split_side_captions(page, rows)
         figures, consumed = self._figures(pno, page, rows)
         rows = [r for k, r in enumerate(rows) if k not in consumed]
         dropped = [r for r in rows if not r.horizontal]
@@ -309,6 +453,7 @@ class Extractor:
         right = self._margin(pno, rows, "right")
         body_rows = [r for r in rows if self._kind_size(r) == "body"]
         last_body_y = max((r.y1 for r in body_rows), default=0)
+        last_body_y = self._notes_top(pno, rows, last_body_y)
 
         frames = page_art(page, rows, self.p.get("vector_min_segments", 3))[1]
         self.fig_spans = [(f.y, max(f.y, f.y1)) for f in figures]
@@ -505,6 +650,23 @@ class Extractor:
             return "body"
         return "other"
 
+    def _notes_top(self, pno: int, rows: list[Row], last_body_y: float) -> float:
+        """Where the page's footnotes begin: at the first note-size line below the text that
+        opens with a note's number, or that goes on with a note of the page before. Small type
+        below the text without them (a table, a figure's labels) is not a note."""
+        size, marker_max = self.p.get("note_size"), self.p.get("note_marker_max_size") or 0
+        if not size:
+            return last_body_y
+        below = sorted((r for r in rows if abs(r.size - size) <= 0.4 and r.y0 >= last_body_y - 1), key=lambda r: r.y0)
+        for r in below:
+            if self._is_caption(r):
+                break  # a table or figure set below the text
+            first = r.chars[0]
+            if (first.c.isdigit() and first.size <= marker_max + 0.2) or self.note_page == pno - 1:
+                self.note_page = pno
+                return r.y0
+        return float("inf")
+
     def _classify(self, r: Row, left: float, right: float, last_body_y: float) -> str:
         p = self.p
         text = r.text.strip()
@@ -540,8 +702,30 @@ class Extractor:
             self._section().blocks.append({"t": "pb", "n": label})
         self._section().blocks.append(block)
 
+    def _make_hang(self, block: dict, term: str) -> bool:
+        if not plain(block["runs"]).startswith(term):
+            return False
+        block["term"], block["runs"] = split_runs(block["runs"], len(term))
+        self._strip_runs(block["term"])
+        self._strip_runs(block["runs"])
+        block["cls"] = "hang"
+        return True
+
+    def _hang_one_liner(self, block: dict, lead: Row, left: float) -> None:
+        """A description of one line, beside others: its text starts where theirs do."""
+        if block.get("cls") in ("", "noindent") and "term" not in block and abs(lead.x0 - left - self.term_x) < 1.5 \
+                and len(plain(block["runs"]).strip()) <= len(lead.text.strip()) + 1:
+            term = term_at(lead, left + self.hang_x)
+            if term:
+                self._make_hang(block, term)
+
+    def _content_tail(self) -> dict | None:
+        content = _content(self._section().blocks)
+        return content[-1] if content else None
+
     def _close_para(self) -> None:
         if self.cur is not None:
+            self.closed = (self.cur, self.lead[1], self.lead_left) if self.lead is not None else None
             self._strip_runs(self.cur["runs"])
             self._emit(self.cur)
             self.cur = None
@@ -578,6 +762,7 @@ class Extractor:
         for above, r in zip(flow, flow[1:]):
             continues = (is_item(above) or re.search(r"[\xad-]\s*$", above.text)
                          or hangs_under(above.x0, above.x1, above.text.rstrip()[-1:], r, left, right, indent)
+                         or hang_term(above, r, indent)  # a description's text, under its term's line
                          or (id(above) in held and abs(r.x0 - above.x0) < 1))  # the item's next lines
             if r.y0 - above.y1 < 0.6 * pitch and continues:
                 held.add(id(r))
@@ -636,7 +821,8 @@ class Extractor:
             for st in bars:
                 region |= st
             simple = (len(g) == 1 and not bars and "\ufffd" not in text
-                      and not any(c.font.startswith("MTEX") or c.c == "\ufffd" for c in g[0].chars))
+                      and not any(c.font.startswith("MTEX") or c.c == "\ufffd" or self._unmapped(c)
+                                  for c in g[0].chars))
             if simple:
                 block = {"t": "p", "cls": "eq", "runs": copy_runs(g[0].runs)}
                 runs = block["runs"]
@@ -649,11 +835,10 @@ class Extractor:
                 out.append(Display(g[0].y0, "eq", g, block))
                 continue
             region = (region + (-3, -3, 3, 3)) & unrotated_rect(page)
-            pix = render_unrotated(page, region, max(self.p["image_dpi"], 300) / 72, 0)
-            path = self.img_dir / f"p{pno:03d}-eq{k}.png"
-            pix.save(path)
+            path = self._formula(page, pno, region, region, f"p{pno:03d}-eq{k}")
+            zoom = max(self.p["image_dpi"], 300) / 72
             alt = " ".join(text.replace("\ufffd", " ").split())
-            img = {"src": f"images/{path.name}", "w": pix.width, "h": pix.height,
+            img = {"src": f"images/{path.name}", "w": round(region.width * zoom), "h": round(region.height * zoom),
                    "width_em": round(region.width / self.p["body_size"], 2)}
             out.append(Display(g[0].y0, "eq", g, {"t": "eq", "img": img, "alt": alt}))
             self.stats["equation_images"] += 1
@@ -666,32 +851,129 @@ class Extractor:
         pitch = self.p["line_pitch"]
         rules = sorted((pymupdf.Rect(d["rect"]) for d in page.get_drawings()
                         if d["rect"].height <= 1.5 and d["rect"].width >= 30), key=lambda r: r.y0)
-        multi = [r for r in sorted(free, key=lambda r: r.y0) if len(_cells(r, 0.8)) >= 2]
+        multi = [r for r in sorted(free, key=lambda r: r.y0) if len(_cells(r, 0.8)) >= 2
+                 and not self._is_caption(r)]  # "Table 7.3   Goal definition framework" is no row
+        def framed(a: Row, b: Row) -> bool:
+            """Both lines sit between one top rule and one bottom rule, none between them
+            (a booktabs table whose one-cell lines, "Part I. Background", leave gaps)."""
+            span = lambda ru: ru.x0 <= min(a.x0, b.x0) + 6 and ru.x1 >= max(a.x1, b.x1) - 6  # noqa: E731
+            tops = [ru for ru in rules if span(ru) and ru.y0 < a.y0]
+            if not tops or not any(span(ru) and ru.y0 > b.y1 for ru in rules):
+                return False
+            frame = tops[-1]
+            between = [ru for ru in rules if a.y1 < ru.y0 < b.y0]
+            # at most the rule under the header, as wide as the frame (a narrower one
+            # belongs to a table set inside a cell)
+            return len(between) <= 1 and all(abs(ru.x0 - frame.x0) < 6 and abs(ru.x1 - frame.x1) < 6
+                                             and ru.y0 - frame.y0 < 3 * pitch for ru in between)  # under a header
         groups: list[list[Row]] = []
         for r in multi:
-            if groups and r.y0 - groups[-1][-1].y1 < 1.2 * pitch:
+            gap = r.y0 - groups[-1][-1].y1 if groups else None
+            if gap is not None and (gap < 1.2 * pitch or framed(groups[-1][-1], r)):
                 groups[-1].append(r)
             else:
                 groups.append([r])
         out = []
         for g in groups:
             x0, x1 = min(r.x0 for r in g), max(r.x1 for r in g)
-            own = [ru for ru in rules if ru.x0 <= x0 + 6 and ru.x1 >= x1 - 6 and ru.width < 1.2 * (x1 - x0) + 20
+            beside = [r for r in free if g[0].y0 - 1 <= r.y0 <= g[-1].y1 and not self._is_caption(r)]
+            def fits(ru: pymupdf.Rect) -> bool:  # the rule spans the table, one-cell lines and all
+                inside = [r for r in beside if r.x0 >= ru.x0 - 6 and r.x1 <= ru.x1 + 6]
+                a, b = min([x0] + [r.x0 for r in inside]), max([x1] + [r.x1 for r in inside])
+                return ru.x0 <= x0 + 6 and ru.x1 >= x1 - 6 and ru.width < 1.3 * (b - a) + 30
+            own = [ru for ru in rules if fits(ru)
                    and g[0].y0 - 3 * pitch <= ru.y0 <= g[-1].y1 + pitch]  # room for a header above
-            if len(g) < 3 or not own:
+            caps = [r.y0 for r in free if self._is_caption(r) and r.y0 < g[0].y0]
+            own = [ru for ru in own if not any(ru.y0 < y for y in caps)]  # the table above ends there
+            size = sorted(r.size for r in g)[len(g) // 2]
+            above = [ru for ru in rules if ru.y0 < g[0].y0 and ru not in own and fits(ru)]
+            if own and above and not any(above[-1].y0 < y for y in caps) and all(  # a header line of one cell
+                    r.size <= size + 0.3 for r in free if above[-1].y0 < r.y0 < g[0].y0) \
+                    and g[0].y0 - above[-1].y0 < 6 * pitch:
+                own.append(above[-1])
+            below = [ru for ru in rules if ru.y0 > g[-1].y1 and ru.x0 <= x0 + 6 and ru.x1 >= x1 - 6]
+            if own and below and below[0] not in own and all(  # one-cell lines run on to the bottom rule
+                    r.size <= size + 0.3 for r in free if g[-1].y1 < r.y0 < below[0].y0) \
+                    and not any(g[-1].y1 < ru.y0 < below[0].y0 for ru in rules):  # no table set between
+                own.append(below[0])
+            closed = any(ru.y0 < g[0].y0 for ru in own) and any(ru.y0 > g[-1].y1 for ru in own)
+            if len(g) < (2 if closed else 3) or not own:  # a header and one row, between rules
                 continue
             top, bottom = min(ru.y0 for ru in own), max(ru.y0 for ru in own)
             rx0, rx1 = min(ru.x0 for ru in own), max(ru.x1 for ru in own)
             g = sorted({id(r): r for r in g + [r for r in free if top < r.y0 and r.y1 < bottom + 1
-                        and r.x0 >= min(x0, rx0) - 6 and r.x1 <= max(x1, rx1) + 6]}.values(), key=lambda r: r.y0)
+                        and r.x0 >= min(x0, rx0) - 6 and r.x1 <= max(x1, rx1) + 6
+                        and not self._is_caption(r)]}.values(), key=lambda r: r.y0)
+            if not g:
+                continue
+            pieces = g  # the page's own rows, which the table takes off the page
+            g = _same_lines(g)  # pieces of one line set far apart ("Factor B      Factor B")
             inner = [ru.y0 for ru in own if g[0].y1 < ru.y0 < g[-1].y0]
             head_end = inner[0] if inner else g[0].y0 - 1
+            for y in inner[1:]:  # a header of several lines, each ruled off (spanning heads)
+                if y - head_end <= 3 * pitch and 1 <= len({round(r.y0) for r in g if head_end < r.y0 < y}) <= 2 \
+                        and len({round(r.y0) for r in g if r.y1 <= y + 1}) <= 5 and any(r.y0 > y for r in g):
+                    head_end = y
+                else:
+                    break
             head = [r for r in g if r.y1 <= head_end + 1]
             body = [r for r in g if r.y1 > head_end + 1]
             table = self._columns(head, body, inner)
             if table is not None:
-                out.append(Display(g[0].y0, "table", g, table))
+                side = self._side_caption(free, g, min(x0, rx0), top) or self._caption_above(free, g, top)
+                if side:
+                    table["caption"] = self._lines_runs(side)
+                prev = out[-1] if out else None
+                if prev is not None and not side and abs(prev.bottom - top) < 1.5 \
+                        and len(prev.block["rows"][0]["cells"]) == len(table["rows"][0]["cells"]):
+                    # a part of the table above, set off by its rules ("Construct validity")
+                    for k, row in enumerate(table["rows"]):
+                        row.pop("head", None)
+                        row["rule"] = row.get("rule") or k == 0
+                        prev.block["rows"].append(row)
+                    prev.rows.extend(g)
+                    prev.bottom = bottom
+                    continue
+                out.append(Display(min(r.y0 for r in g + side), "table", pieces + side, table, bottom))
         return out
+
+    def _side_caption(self, free: list[Row], table: list[Row], x0: float, top: float) -> list[Row]:
+        """A caption set in the margin beside a table ("Table 2.1 Design type and / qualitative
+        vs. quantitative / data in ..."), level with its top rule."""
+        beside = sorted((r for r in free if r.x1 < x0 - 6 and top - self.p["line_pitch"] <= r.y0 <= table[-1].y1),
+                        key=lambda r: r.y0)
+        start = next((k for k, r in enumerate(beside) if self._is_caption(r)), None)
+        if start is None or start > 0:
+            return []
+        lines = [beside[0]]
+        for r in beside[1:]:
+            if r.y0 - lines[-1].y1 > 0.8 * r.size or self._is_caption(r):
+                break
+            lines.append(r)
+        return lines
+
+    def _caption_above(self, free: list[Row], table: list[Row], top: float) -> list[Row]:
+        """A caption set right above the table's top rule ("Table 1 Structure of the book")."""
+        pitch = self.p["line_pitch"]
+        lines: list[Row] = []
+        edge = top + 1
+        while len(lines) < 4:  # a caption may run over a few lines
+            above = [r for r in free if r not in table and r not in lines and edge - 1.5 * pitch < r.y1 <= edge]
+            if not above:
+                break
+            line = max(above, key=lambda r: r.y1)
+            lines.insert(0, line)
+            if self._is_caption(line):
+                return lines
+            edge = line.y0 + 1
+        return []
+
+    def _lines_runs(self, lines: list[Row]) -> list[Run]:
+        runs = [dict(r) for r in lines[0].runs]
+        for r in lines[1:]:
+            self._append_line(runs, r.runs)
+        self._strip_runs(runs)
+        return runs
 
     def _columns(self, head: list[Row], body: list[Row], inner: list[float]) -> dict | None:
         spans: list[list[float]] = []
@@ -710,24 +992,149 @@ class Extractor:
                 row[col((a + b) / 2)].extend(chars)
             return row
         rows, x0s, x1s = [], [[] for _ in spans], [[] for _ in spans]
+        def runs_of(chars: list, r: Row) -> list:
+            if self.raw_math and any(self._unmapped(c) for c in chars):
+                return self._math_runs(*self.at, Row(chars, r.dir))
+            return build_runs(chars)
+        def wraps(prev: dict | None, cells: list) -> bool:
+            """The line only carries on cells of the line above: first cell empty, the
+            others empty or going on in lower case under text."""
+            words = [plain(c) for c in cells]
+            if any(x["s"] == "math" for c in cells for x in c):
+                return False  # a line of a formula stacked in its cell, not wrapped text
+            return bool(prev) and not words[0].strip() and all(
+                not w.strip() or (w.lstrip()[:1].islower() and plain(prev["cells"][k]).strip())
+                for k, w in enumerate(words))
+        def join(prev: dict, cells: list) -> None:
+            for k, c in enumerate(cells):
+                if c:
+                    add_run(prev["cells"][k], " ", "")
+                    prev["cells"][k].extend(c)
+        centres = [(a + b) / 2 for a, b in spans]
+        def head_cells(r: Row) -> tuple[list, list[int]]:
+            """A header line's cells; one set over several columns, centred between them
+            ("Factor A" over all, "Treatment A1" over two), spans them."""
+            found = _cells(r, 0.45)
+            own: dict[int, list] = {}
+            wide: list[tuple[float, list, float, float]] = []
+            for a, b, chars in found:
+                c, j = (a + b) / 2, col((a + b) / 2)
+                lo = bounds[j - 1] if j else float("-inf")
+                hi = bounds[j] if j < len(bounds) else float("inf")
+                left = [k for k, (sa, _) in enumerate(spans) if abs(a - sa) < 3]  # set flush with a column
+                right = [k for k, (_, sb) in enumerate(spans) if abs(b - sb) < 3]
+                if a >= lo - 4 and b <= hi + 4 or len(found) == len(spans):
+                    own.setdefault(j, []).extend(chars)  # within its column
+                elif left or right:
+                    own.setdefault((left or right)[0], []).extend(chars)  # wider than its column
+                else:
+                    wide.append((c, chars, a, b))
+            cells: list[list] = [[] for _ in spans]
+            span = [1] * len(spans)
+            free_cols = [j for j in range(len(spans)) if j not in own]
+            parts: dict[int, list[int]] = {}
+            for j in free_cols:  # the columns under a spanning cell
+                lo = bounds[j - 1] if j else float("-inf")  # the column's room, out to its bounds
+                hi = bounds[j] if j < len(bounds) else float("inf")
+                under = [w for w, (_, _, a, b) in enumerate(wide) if min(b, hi) - max(a, lo) > 2]
+                if under:
+                    parts.setdefault(min(under, key=lambda w: abs(wide[w][0] - centres[j])), []).append(j)
+            if len(found) == 1 and wide:  # the line's only heading, over the whole table
+                parts = {0: list(free_cols)}
+            for w in range(len(wide)):
+                if w not in parts:  # over no free column: its text joins the nearest column's
+                    j = min(range(len(spans)), key=lambda j: abs(centres[j] - wide[w][0]))
+                    own.setdefault(j, []).extend(wide[w][1])
+            for w, cols in parts.items():
+                cols = sorted(cols)
+                if len(cols) > 1 and any(cols[i + 1] != cols[i] + 1 for i in range(len(cols) - 1)):
+                    cols = [cols[0]]  # not side by side: no span
+                cells[cols[0]] = runs_of(wide[w][1], r)
+                span[cols[0]] = cols[-1] - cols[0] + 1
+                for j in cols[1:]:
+                    span[j] = 0
+            for j, chars in own.items():
+                cells[j] = runs_of(chars, r)
+            return cells, span
+        last: Row | None = None
         for r in head:
-            rows.append({"head": True, "cells": [build_runs(c) for c in cells_of(r, 0.45)]})
-        for r in body:
+            cells, span = head_cells(r)
+            above = rows[-1] if rows else None
+            under = above is not None and last is not None and not above.get("span") \
+                and not any(last.y1 < y < r.y0 for y in inner) and r.y0 - last.y1 < 0.5 * r.size \
+                and all(plain(c).strip() for c, d in zip(above["cells"], cells) if plain(d).strip())
+            last = r
+            if above is not None and not above.get("span") and (wraps(above, cells) or under):
+                join(above, cells)  # "Revised / version", "Degrees of / freedom (DF)"
+                continue
+            rows.append({"head": True, "cells": cells} | ({"span": span} if any(n != 1 for n in span) else {}))
+        lines: list[tuple[dict, Row, list]] = []  # body rows with their line and cell chars
+        crowded = [r for r in body if len({col((a + b) / 2) for a, b, _ in _cells(r, 0.8)}) < len(_cells(r, 0.8))]
+        if 3 * len(crowded) >= max(len(body), 3):
+            return None  # many lines with two cells in one column: not a grid
+        for r in body:  # a few (a formula's pieces in a cell) join up in their column
             found = _cells(r, 0.8)
-            if len({col((a + b) / 2) for a, b, _ in found}) < len(found):
-                return None  # two cells in one column: not a clean grid
             for a, b, _ in found:
                 x0s[col((a + b) / 2)].append(a)
                 x1s[col((a + b) / 2)].append(b)
             rule = any(prev.y1 < y < r.y0 for y in inner for prev in body if prev is not r and prev.y1 < r.y0) \
                 and any(abs(y - r.y0) < self.p["line_pitch"] for y in inner)
-            rows.append({"cells": [build_runs(c) for c in cells_of(r, 0.8)], "rule": rule})
+            raw = cells_of(r, 0.8)
+            cells = [runs_of(c, r) for c in raw]
+            prev = rows[-1] if rows and not rows[-1].get("head") else None
+            if not rule and wraps(prev, cells):
+                join(prev, cells)  # a cell's text wrapped onto this line
+                continue
+            rows.append({"cells": cells, "rule": rule})
+            lines.append((rows[-1], r, raw))
+        if self.raw_math:
+            self._stack_formulas(lines)
+            rows = [row for row in rows if row.get("cells") is not None]
         spread = lambda v: max(v) - min(v) if v else 0  # noqa: E731
         align = ["r" if spread(b) + 1 < spread(a) else "l" for a, b in zip(x0s, x1s)]
         return {"t": "table", "rows": rows, "align": align}
 
+    def _stack_formulas(self, lines: list[tuple[dict, Row, list]]) -> None:
+        """A formula stacked over several lines of a cell (a fraction, a sum's limits)
+        comes out as rows of formula pieces with the first cell empty: draw the cell's
+        lines as one formula, in the row whose formula stands above or below them."""
+        pitch = self.p["line_pitch"]
+        def piece(row: dict) -> bool:
+            words = " ".join(x["t"] for c in row["cells"] for x in c if x["s"] != "math").split()
+            return (not plain(row["cells"][0]).strip() and len(words) < 3
+                    and any(x["s"] == "math" for c in row["cells"] for x in c))
+        def extent(k: int) -> tuple[float, float]:  # full glyph boxes: a radical reaches its line
+            chars = [c for col in lines[k][2] for c in col if not c.c.isspace()] or lines[k][1].chars
+            return min(c.y0 for c in chars), max(c.y1 for c in chars)
+        owner: dict[int, int] = {}
+        for k, (row, r, _) in enumerate(lines):
+            if not piece(row):
+                continue
+            lo, hi = extent(k)
+            best = None
+            for j in range(len(lines)):  # the line the formula stands on: the most shared height
+                if piece(lines[j][0]):
+                    continue
+                a, b = extent(j)
+                score = min(b, hi) - max(a, lo)  # overlap, or minus the gap between them
+                if score > -0.5 * pitch and (best is None or score > best[0]):
+                    best = (score, j)
+            if best:
+                owner[k] = best[1]
+        page, pno = self.at
+        for j in set(owner.values()):
+            group = [j] + [k for k, o in owner.items() if o == j]
+            row, line, raw = lines[j]
+            for col in range(1, len(raw)):
+                if any(lines[k][2][col] for k in group if k != j):
+                    chars = [c for k in group for c in lines[k][2][col]]
+                    row["cells"][col] = [self._math_image(page, pno, Row(chars, line.dir), chars)]
+        for k in owner:
+            lines[k][0]["cells"] = None
+
     def _on_fig(self, f: Figure, *_: object) -> None:
-        block = {"t": "fig", "images": f.images, "caption": f.caption, "number": f.number}
+        # a table read off a drawing goes where its picture would: after the paragraph it interrupts
+        block = f.table or {"t": "fig", "images": f.images, "caption": f.caption, "number": f.number}
         self.stats["figures"] += 1
         if self.cur is not None:
             self.pending_figs.append(block)  # keep the paragraph whole; place figure after it
@@ -751,8 +1158,14 @@ class Extractor:
         content = _content(sec.blocks)
         last = content[-1] if content else None
         if last and last["t"] == "h1" and last.get("_page") == pno and len(content) == 1:
-            self._append_line(last["runs"], r.runs)  # multi-line title
-            sec.title = plain(last["runs"]).strip()
+            if not last.get("kicker") and KICKER.match(plain(last["runs"]).strip()):
+                # "Chapter 1" set on its own line above the title: keep the line and its size
+                last["kicker"] = round(min(last.get("_size", r.size) / r.size, 1.0), 2)
+                add_run(last["runs"], "\n", "")
+                last["runs"].extend(copy_runs(r.runs))
+            else:
+                self._append_line(last["runs"], r.runs)  # multi-line title
+            sec.title = " ".join(plain(last["runs"]).split())
             return
         if not any(ch.isalpha() for ch in r.text):
             self._small_group([r], left, right, pno)  # big stray glyph (diagram label, logo)
@@ -762,7 +1175,7 @@ class Extractor:
         self.sections.append(sec)
         self.pending_label = ""
         self.last_note = None
-        self._emit({"t": "h1", "runs": copy_runs(r.runs), "label": sec.label, "_page": pno})
+        self._emit({"t": "h1", "runs": copy_runs(r.runs), "label": sec.label, "_page": pno, "_size": r.size})
         self.after_break = False
 
     def _on_h2(self, r: Row, left: float, right: float, pno: int, tag: str = "h2") -> None:
@@ -793,12 +1206,19 @@ class Extractor:
         gap = self._gap_before(r, pno)
         above = self.prev_row
         self.prev_row = (pno, r.y1, r.x1, right, r.size, r.text.rstrip()[-1:], r.x0)
+        line_above, self.last_body = self.last_body, (pno, r)
         # "(8) as it did with (7)": a reference that a full line of running text wraps onto
         # is not a list item (those follow a short line, a gap, or stand indented)
         wrapped = (PAREN_ITEM.match(r.text) and self.cur is not None and self.cur["cls"] in ("", "noindent")
                    and not gap and not indented and above is not None
                    and above[2] >= above[3] - 2 * above[4] and above[5] not in ".:;!?")
-        if is_item(r) and not wrapped:  # "• ..." / "(a) ..." opens a list item
+        # "1. Analysis: ..." opens a numbered item after a lead-in ("... context:"), a blank
+        # line, a figure or table, or another item; inside a running paragraph a line may
+        # well begin "2. ..." ("... see Chapter / 2. The ...")
+        numbered = (NUM_ITEM.match(r.text) and not indented
+                    and (gap or self.cur is None or self.after_break or (above is not None and above[5] == ":")
+                         or self.cur["cls"] == "item"))
+        if (is_item(r) or numbered) and not wrapped:  # "• ..." / "(a) ..." opens a list item
             self._close_para()
             self.cur = {"t": "p", "cls": "item", "runs": self._refs(copy_runs(r.runs))}
             if BULLET.match(plain(self.cur["runs"])):  # an unordered list: the reader draws the mark
@@ -813,6 +1233,33 @@ class Extractor:
             self._close_para()
             self.item_x = None
             self.after_break = True
+        if self.cur is not None and self.cur["cls"] == "hang":
+            if not gap and abs(r.x0 - left - self.hang_x) < 1.5:
+                self._append_line(self.cur["runs"], r.runs, pno)  # the description goes on
+                return
+            self._close_para()  # the next term, back at the margin
+        if self.cur is not None and self.cur["cls"] in ("", "noindent") and not gap and line_above is not None \
+                and line_above[0] == pno:
+            first = line_above[1]
+            term = hang_term(first, r, self.p["para_indent"])
+            if term and self.lead is not None and self.lead[1] is not first:
+                # the term's line was taken as the paragraph above going on: part them
+                text = plain(self.cur["runs"])
+                if text.endswith(first.text.strip()) and text[:-len(first.text.strip())].rstrip()[-1:] in ".:;!?":
+                    head, tail = split_runs(self.cur["runs"], len(text) - len(first.text.strip()))
+                    self.cur["runs"] = head
+                    self._close_para()
+                    self.cur = {"t": "p", "cls": "noindent", "runs": tail}
+                    self.lead, self.lead_left = (pno, first), left
+                else:
+                    term = ""
+            if term and self._make_hang(self.cur, term):
+                self.hang_x = r.x0 - left  # pages mirror their margins
+                self.term_x = first.x0 - left
+                if self.closed is not None and self._content_tail() is self.closed[0]:
+                    self._hang_one_liner(*self.closed)  # a one-line description just above
+                self._append_line(self.cur["runs"], r.runs, pno)
+                return
         if self.cur is not None and self.cur["cls"] in ("", "noindent") and not indented and not gap:
             self._append_line(self.cur["runs"], r.runs, pno)
             return
@@ -825,6 +1272,10 @@ class Extractor:
         prev = content[-1]["t"] if content else "h1"
         cls = "" if indented or prev in ("h1", "h2", "h3", "h4") else ("noindent" if self.after_break or gap else "")
         self.cur = {"t": "p", "cls": cls, "runs": self._refs(copy_runs(r.runs))}
+        self.lead = (pno, r)  # the paragraph's first line: a term, if the next hangs under its text
+        self.lead_left = left
+        if self.closed is not None and self.closed[0].get("cls") == "hang":
+            self._hang_one_liner(self.cur, r, left)  # the next description, maybe a line long
         if gap and not self.after_break and prev not in ("h1", "h2", "h3", "h4"):
             self.cur["space"] = True  # a blank line above it in the PDF: keep the separation
         self.after_break = False
@@ -981,9 +1432,9 @@ class Extractor:
         elif re.search(URL_BREAK + "$", prev):
             new[0]["t"] = head  # a URL broken after "/" or "." goes on without a space
         elif not prev.endswith((" ", " ")) and not head.startswith(" "):
-            add_run(runs, " ", runs[-1]["s"] if runs[-1]["s"] != "ref" else "")
+            add_run(runs, " ", runs[-1]["s"] if runs[-1]["s"] not in ("ref", "math") else "")
         for r in new:
-            if r["s"] == "ref":
+            if r["s"] in ("ref", "math"):  # runs that carry more than text
                 runs.append(r)
             else:
                 add_run(runs, r["t"], r["s"])
@@ -1028,13 +1479,43 @@ class Extractor:
             runs[-1]["t"] = runs[-1]["t"].rstrip()
 
     # ------------------------------------------------------------------ figures
+    def _split_side_captions(self, page: pymupdf.Page, rows: list[Row]) -> list[Row]:
+        """A caption set beside a drawing shares its first line with the drawing's top labels
+        ("Fig. 13.5 Defect coverage      User   Designer"): part the line at the wide gap
+        before the drawing, so that the labels stay with it."""
+        art = [pymupdf.Rect(d["rect"]) + (-1, -1, 1, 1) for d in page.get_drawings()]
+        if not art:
+            return rows
+        out: list[Row] = []
+        for r in rows:
+            if not (r.horizontal and self._is_caption(r)):
+                out.append(r)
+                continue
+            ink = [i for i, c in enumerate(r.chars) if not c.c.isspace()]  # a space may span the gap
+            cut = next((i for i, j in zip(ink[1:], ink) if r.chars[i].x0 - r.chars[j].x1 > 2 * r.size), None)
+            if cut is not None:
+                rest = r.chars[cut:]
+                r_chars = r.chars[:cut]
+                while r_chars and r_chars[-1].c.isspace():
+                    r_chars = r_chars[:-1]
+                band = pymupdf.Rect(rest[0].x0, r.y0 - 2 * r.size, max(c.x1 for c in rest), r.y1 + 2 * r.size)
+                if any(a.intersects(band) for a in art):
+                    for chars in (r_chars, rest):
+                        part = Row(chars, r.dir)
+                        part.runs = build_runs(chars)
+                        out.append(part)
+                    continue
+            out.append(r)
+        return out
+
     def _figures(self, pno: int, page: pymupdf.Page, rows: list[Row]) -> tuple[list[Figure], set[int]]:
         consumed: set[int] = set()
-        captions = [k for k, r in enumerate(rows) if self.caption_re.match(r.text.strip())]
+        captions = [k for k, r in enumerate(rows) if self._is_caption(r)]
         figures: list[Figure] = []
-        figures.extend(self._vector_figures(pno, page, rows, captions, consumed))
         infos = self._raster_infos(page)
-        used: set[int] = set()
+        used: set[int] = set()  # pictures taken: drawn into a vector figure, or saved below
+        figures.extend(self._vector_figures(pno, page, rows, captions, consumed, infos, used))
+        figures.extend(self._turned_blocks(pno, page, rows, captions, consumed))  # after: labels go with drawings
         for cap_k in captions:
             if cap_k in consumed:
                 continue
@@ -1052,24 +1533,116 @@ class Extractor:
                 figures.append(Figure(info["box"].y0, [self._save_image(page, info, info["box"], f"p{pno:03d}-{k}")], [],
                                       y1=info["box"].y1))
         for f in figures:
-            num = re.match(r"\s*\S+\s+(\d+(?:\.\d+)*[a-z]?)", plain(f.caption))  # "3", "2.1"
+            num = re.match(r"\s*\S+\s+((?:[A-Z]\.)?\d+(?:\.\d+)*[a-z]?)", plain(f.caption))  # "3", "2.1", "B.5"
             f.number = num.group(1) if num else ""
         return figures, consumed
 
+    def _unmapped(self, c: Char) -> bool:
+        """A character of a math font that the PDF gives no true Unicode for: every symbol
+        of a symbol font, the punctuation of a math italic one (its letters are right)."""
+        if c.font not in self.raw_math or c.c == " ":
+            return False
+        return bool(SYMBOL_FONT.search(c.font)) or not (c.c.isascii() and c.c.isalnum())  # "ˇ" is β
+
+    def _math_runs(self, page: pymupdf.Page, pno: int, r: Row) -> list[Run]:
+        """The row's runs, with each stretch of scrambled math shown as a small image."""
+        chars, runs, k = r.chars, [], 0
+        while k < len(chars):
+            if chars[k].font not in self.raw_math:
+                j = k
+                while j < len(chars) and chars[j].font not in self.raw_math:
+                    j += 1
+                for x in build_runs(chars[k:j]):
+                    add_run(runs, x["t"], x["s"])
+                k = j
+                continue
+            j = k  # a stretch of math: its characters, and the spaces between them
+            while j < len(chars) and (chars[j].font in self.raw_math
+                                      or (chars[j].c == " " and j + 1 < len(chars) and chars[j + 1].font in self.raw_math)):
+                j += 1
+            seg = chars[k:j]
+            lead = len(seg) - len("".join(c.c for c in seg).lstrip())
+            body = seg[lead:]
+            while body and body[-1].c == " ":
+                body = body[:-1]
+            if lead:
+                add_run(runs, " ", "")
+            if any(self._unmapped(c) for c in body):
+                runs.append(self._math_image(page, pno, r, body))
+            else:
+                for x in build_runs(body):
+                    add_run(runs, x["t"], x["s"])
+            if len(body) + lead < len(seg):
+                add_run(runs, " ", "")
+            k = j
+        return runs
+
+    def _formula(self, page: pymupdf.Page, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect, name: str) -> Path:
+        """A formula as set: vector glyphs (SVG) drawn later in the text's own colour, so
+        it reads on any background; a picture where the page is turned."""
+        if page.rotation == 0:
+            path = self.img_dir / f"{name}.svg"
+            m = self.p["body_size"]  # room for big glyphs (radicals, sums) whose boxes reach out
+            path.write_text(vector_snippet(self.doc, pno, (keep | view) + (-m, -m, m, m), view))
+            return path
+        path = self.img_dir / f"{name}.png"
+        render_unrotated(page, view, max(self.p["image_dpi"], 300) / 72, 0).save(path)
+        return path
+
+    def _math_image(self, page: pymupdf.Page, pno: int, r: Row, chars: list[Char]) -> Run:
+        def ink(c: Char) -> pymupdf.Rect:  # the font's full height reaches into the lines around
+            if not c.base or SYMBOL_FONT.search(c.font) and "EX" in c.font.upper():
+                return pymupdf.Rect(c.x0, c.y0, c.x1, c.y1)  # big delimiters and radicals
+            return pymupdf.Rect(c.x0, max(c.y0, c.base - INK_ASCENT * c.size), c.x1,
+                                min(c.y1, c.base + INK_DESCENT * c.size))
+        marks = [c for c in chars if not c.c.isspace()] or chars  # a space's box may stand taller
+        box = ink(marks[0])
+        for c in marks[1:]:
+            box |= ink(c)
+        box = (box + (-0.5, -0.5, 0.5, 0.5)) & unrotated_rect(page)
+        keep = pymupdf.Rect(marks[0].x0, marks[0].y0, marks[0].x1, marks[0].y1)
+        for c in marks[1:]:
+            keep |= pymupdf.Rect(c.x0, c.y0, c.x1, c.y1)
+        path = self._formula(page, pno, keep | box, box, f"p{pno:03d}-m{self.math_images}")
+        self.math_images += 1
+        self.stats["math_images"] += 1
+        em = self.p["body_size"]
+        base = max((c.base for c in chars if c.base), default=box.y1)
+        alt = " ".join("".join(" " if self._unmapped(c) else c.c for c in chars).split())
+        return {"t": alt, "s": "math", "src": f"images/{path.name}",
+                "h": round(box.height / em, 2), "va": round(-(box.y1 - base) / em, 2)}
+
+    def _is_caption(self, r: Row) -> bool:
+        """'Figure 2.1.' / 'Table 3:' — or a bold label alone, then a plain space
+        ('**Fig. 1.1** An illustration', as Springer sets them)."""
+        if self.caption_re.match(r.text.strip()):
+            return True
+        head = next((x for x in r.runs if x["t"].strip()), None)
+        return bool(head and "b" in head["s"] and CAPTION_LABEL.match(head["t"].strip()))
+
+    @staticmethod
+    def _caption_part(r: Row) -> list[Run]:
+        """A side caption's line, without a figure label level with it ("A histogram   25%")."""
+        cells = _cells(r, CAPTION_GAP_EM) if r.horizontal else []
+        return build_runs(cells[0][2]) if len(cells) > 1 else r.runs
+
     def _caption(self, rows: list[Row], k: int, consumed: set[int]) -> list[Run]:
         cap = rows[k]
-        runs = [dict(r) for r in cap.runs]
+        runs = [dict(r) for r in self._caption_part(cap)]
         consumed.add(k)
         last = cap
         for j in range(k + 1, len(rows)):
             r = rows[j]
+            if cap.horizontal and r.horizontal and j not in consumed and r.x0 > cap.x1 + cap.size \
+                    and r.y0 - last.y1 <= 0.8 * cap.size:
+                continue  # a label of the figure beside a side caption, not its next line
             if (j in consumed or r.dir != cap.dir or abs(r.size - cap.size) > 0.3
-                    or self.caption_re.match(r.text.strip())):
+                    or self._is_caption(r)):
                 break
             gap = (r.y0 - last.y1) if cap.horizontal else abs(r.x0 - last.x1)
             if gap > 0.8 * cap.size:
                 break
-            self._append_line(runs, r.runs)
+            self._append_line(runs, self._caption_part(r))
             consumed.add(j)
             last = r
         self._strip_runs(runs)
@@ -1083,6 +1656,56 @@ class Extractor:
             if box.width >= min_side and box.height >= min_side:
                 infos.append({**info, "box": box})
         return infos
+
+    def _turned_blocks(self, pno: int, page: pymupdf.Page, rows: list[Row], captions: list[int],
+                       consumed: set[int]) -> list[Figure]:
+        """A table set sideways (a landscape page): its turned lines, shown as an image turned
+        to read across, with its turned caption as the caption."""
+        turned = [k for k, r in enumerate(rows) if not r.horizontal and k not in consumed]
+        if len(turned) < TURNED_MIN_ROWS:
+            return []
+        cap_k = next((k for k in captions if k in turned), None)
+        caption = self._caption(rows, cap_k, consumed) if cap_k is not None else []
+        rest = [k for k in turned if k not in consumed]
+        region = pymupdf.Rect(rows[rest[0]].bbox)
+        for k in rest[1:]:
+            region |= pymupdf.Rect(rows[k].bbox)
+        consumed.update(turned)
+        lead = rows[cap_k] if cap_k is not None else rows[rest[0]]
+        region = (region + (-4, -4, 4, 4)) & unrotated_rect(page)
+        table = self._turned_table(pno, page, region)
+        if table is not None:
+            if not table.get("caption") and caption:
+                table["caption"] = caption
+            self.stats["turned_tables"] += 1
+            return [Figure(region.y0, [], table.get("caption", []), y1=region.y1, table=table)]
+        pix = render_unrotated(page, region, self.p["image_dpi"] / 72, self._rotation(lead))
+        path = self.img_dir / f"p{pno:03d}-turned.png"
+        pix.save(path)
+        self.stats["turned_tables"] += 1
+        return [Figure(region.y0, [{"src": f"images/{path.name}", "w": pix.width, "h": pix.height}],
+                       caption, y1=region.y1)]
+
+    def _turned_table(self, pno: int, page: pymupdf.Page, region: pymupdf.Rect) -> dict | None:
+        """The sideways region set upright on a page of its own, and read as a ruled table there."""
+        for turn in (-90, 90):
+            tmp = pymupdf.open()
+            upright = tmp.new_page(width=region.height, height=region.width)
+            upright.show_pdf_page(upright.rect, self.doc, pno, clip=region, rotate=turn)
+            rows = [r for r in page_rows(upright) if r.horizontal  # not lines the clip cuts through
+                    and pymupdf.Rect(r.bbox) in upright.rect + (-1, -1, 1, 1)]
+            if len(rows) < TURNED_MIN_ROWS // 3:
+                continue
+            raw, at = self.raw_math, getattr(self, "at", None)
+            self.raw_math = False  # no formula pictures from the borrowed page
+            try:
+                found = self._tables(upright, rows, upright.rect.width)
+            finally:
+                self.raw_math, self.at = raw, at
+            if len(found) == 1 and len(found[0].rows) >= 0.6 * len(rows):
+                return found[0].block
+            return None
+        return None
 
     @staticmethod
     def _rotation(cap: Row) -> int:
@@ -1105,7 +1728,10 @@ class Extractor:
         a, b, c, d, _, _ = info["transform"]
         if xref and not rotate and b == 0 and c == 0 and a > 0 and d > 0:
             img = self.doc.extract_image(xref)
-            if img and img["ext"] in ("jpeg", "jpg", "png") and not img.get("smask"):
+            # spot colours (Separation, DeviceN) and CMYK come out wrong as raw files: render those
+            plain_cs = img and img.get("colorspace") in (1, 3) and not re.search(
+                r"Separation|DeviceN", img.get("cs-name", ""))
+            if img and plain_cs and img["ext"] in ("jpeg", "jpg", "png") and not img.get("smask"):
                 ext = "jpg" if img["ext"] in ("jpeg", "jpg") else "png"
                 path = self.img_dir / f"{name}.{ext}"
                 path.write_bytes(img["image"])
@@ -1116,9 +1742,46 @@ class Extractor:
         path.write_bytes(pix.tobytes("jpeg", jpg_quality=90))
         return {"src": f"images/{path.name}", "w": pix.width, "h": pix.height}
 
-    def _vector_figures(self, pno: int, page: pymupdf.Page, rows: list[Row],
-                        captions: list[int], consumed: set[int]) -> list[Figure]:
+    def _vector_figures(self, pno: int, page: pymupdf.Page, rows: list[Row], captions: list[int],
+                        consumed: set[int], infos: list[dict], used: set[int]) -> list[Figure]:
         regions = figure_regions(page, rows, self.p.get("vector_min_segments", 3))
+        # a picture that line art is drawn over (boxes and arrows on a shaded backdrop) is
+        # one figure with it: render them together, and the pieces join up
+        changed = bool(regions)
+        while changed:
+            changed = False
+            for k, info in enumerate(infos):
+                hit = [j for j, rg in enumerate(regions) if k not in used and info["box"].intersects(rg + (-6, -6, 6, 6))]
+                if hit:
+                    joined = info["box"] | regions[hit[0]]
+                    for j in hit[1:]:
+                        joined |= regions[j]
+                    regions = [rg for j, rg in enumerate(regions) if j not in hit] + [joined]
+                    used.add(k)
+                    changed = True
+        # panels of one figure (charts and output tables side by side or stacked) have no
+        # running text between them: the box around two of them holds no body line
+        body = [pymupdf.Rect(r.bbox) for r in rows if r.horizontal and self._kind_size(r) == "body"
+                and len(r.text.split()) >= 4]
+        cap_ys = [rows[k].y0 for k in captions]
+        merged = True
+        while merged:
+            merged = False
+            for i in range(len(regions)):
+                for j in range(i + 1, len(regions)):
+                    box = regions[i] | regions[j]
+                    upper, lower = sorted((regions[i], regions[j]), key=lambda rg: rg.y0)
+                    # a caption in the gap between them (below one, or beside the next) parts them
+                    parted = any(upper.y1 - 2 <= y <= lower.y0 + 2 for y in cap_ys)
+                    if not parted and not any(b.intersects(box) and not b.intersects(regions[i])
+                                              and not b.intersects(regions[j]) for b in body):
+                        regions[i] = box
+                        del regions[j]
+                        merged = True
+                        break
+                if merged:
+                    break
+        regions.sort(key=lambda rg: (rg.y0, rg.x0))
         figures = []
         for k, region in enumerate(regions):
             caption: list[Run] = []
@@ -1135,6 +1798,14 @@ class Extractor:
                             or (r.horizontal and is_label(r, region, self.p["body_size"])):
                         region |= rb
                         consumed.add(j)
+            tabled = not caption or re.match(r"\s*table\b", plain(caption), re.I)  # not a figure's grid
+            grid = self._grid_table(page, region, rows, consumed) \
+                if tabled and (cap_row is None or cap_row.horizontal) else None
+            if grid is not None:  # a table drawn as a grid of lines: a table, not a picture
+                if caption:
+                    grid["caption"] = caption
+                figures.append(Figure(region.y0, [], caption, y1=region.y1, table=grid))
+                continue
             region = (region + (-4, -4, 4, 4)) & unrotated_rect(page)
             rotate = self._rotation(cap_row) if cap_row is not None else 0
             zoom = self.p["image_dpi"] / 72
@@ -1145,13 +1816,103 @@ class Extractor:
                                   caption, y1=region.y1))
         return figures
 
+    def _grid_table(self, page: pymupdf.Page, region: pymupdf.Rect, rows: list[Row],
+                    consumed: set[int]) -> dict | None:
+        """A drawing made only of horizontal and vertical lines, with text in its boxes, is a
+        table set as a grid: the lines give its columns and rows; a cell's lines join where
+        they only wrap and keep their breaks between items."""
+        drawn = [d for d in page.get_drawings()  # a rule has no height: pad it, or it meets nothing
+                 if (pymupdf.Rect(d["rect"]) + (-1, -1, 1, 1)).intersects(region + (-2, -2, 2, 2))]
+        if not drawn or any(i[0] not in ("l", "re") for d in drawn for i in d["items"]):
+            return None
+        flat = [pymupdf.Rect(d["rect"]) for d in drawn]
+        hs = [r for r in flat if r.height <= 1.5 and r.width >= 20]
+        vs = [r for r in flat if r.width <= 1.5 and r.height >= 8]
+        if len(hs) + len(vs) < len(flat) or len(hs) < 3 or len(vs) < 2:
+            return None  # other marks than ruling
+        def cluster(vals: list[float]) -> list[float]:
+            out: list[float] = []
+            for v in sorted(vals):
+                if not out or v - out[-1] > 2:
+                    out.append(v)
+            return out
+        xs = cluster([r.x0 for r in vs] + [min(r.x0 for r in hs), max(r.x1 for r in hs)])
+        ys = cluster([r.y0 for r in hs])
+        if len(xs) < 3 or len(ys) < 3:
+            return None
+        grid = pymupdf.Rect(xs[0], ys[0], xs[-1], ys[-1])
+        inside = [k for k, r in enumerate(rows) if r.horizontal and pymupdf.Rect(r.bbox).intersects(grid)]
+        if not inside:
+            return None
+        if any(k not in consumed and k not in inside and r.horizontal
+               and pymupdf.Rect(r.bbox).intersects(region) for k, r in enumerate(rows)):
+            return None  # text around the ruling: a picture with boxes in it, not a table
+        ncol, nrow = len(xs) - 1, len(ys) - 1
+        cell_lines: list[list[list[list[Char]]]] = [[[] for _ in range(ncol)] for _ in range(nrow)]
+        for k in sorted(inside, key=lambda k: rows[k].y0):
+            r = rows[k]
+            mid = (r.y0 + r.y1) / 2
+            band = next((i for i in range(nrow) if ys[i] <= mid <= ys[i + 1]), None)
+            if band is None:
+                continue
+            parts: dict[int, list[Char]] = {}
+            for c in r.chars:
+                cx = (c.x0 + c.x1) / 2
+                col = next((j for j in range(ncol) if xs[j] <= cx <= xs[j + 1]), None)
+                if col is not None:
+                    parts.setdefault(col, []).append(c)
+            for col, chars in parts.items():
+                if "".join(c.c for c in chars).strip():
+                    cell_lines[band][col].append(chars)
+        out_rows = []
+        for i in range(nrow):
+            cells = []
+            for j in range(ncol):
+                runs: list[Run] = []
+                lines = cell_lines[i][j]
+                for n, chars in enumerate(lines):
+                    text = "".join(c.c for c in chars)
+                    for x in build_runs([c for c in chars]):
+                        add_run(runs, x["t"], x["s"])
+                    if n + 1 < len(lines):  # a wrapped line keeps the space it broke at, or goes on in lower case
+                        nxt = "".join(c.c for c in lines[n + 1]).lstrip()
+                        wrapped = text != text.rstrip() or text.rstrip().endswith("-") or nxt[:1].islower()
+                        if text.rstrip().endswith("-") and wrapped:
+                            runs[-1]["t"] = runs[-1]["t"].rstrip()
+                        elif wrapped:
+                            runs[-1]["t"] = runs[-1]["t"].rstrip() + " "
+                        else:
+                            runs[-1]["t"] = runs[-1]["t"].rstrip()
+                            add_run(runs, "\n", "")  # the next item of a list in the cell
+                self._strip_runs(runs)
+                cells.append(runs)
+            if any(plain(c).strip() for c in cells):
+                out_rows.append({"cells": cells})
+        if len(out_rows) < 2:
+            return None
+        first = [c for chars in (l for row in cell_lines[0] for l in row) for c in chars if not c.c.isspace()]
+        if first and all(c.flags & 16 or "bold" in c.font.lower() for c in first):
+            out_rows[0]["head"] = True  # a header in bold
+        consumed.update(inside)
+        self.stats["grid_tables"] = self.stats.get("grid_tables", 0) + 1
+        return {"t": "table", "rows": out_rows, "align": ["l"] * ncol, "grid": True}
+
     def _figure_caption(self, region: pymupdf.Rect, rows: list[Row], captions: list[int],
                         consumed: set[int], single: bool) -> int | None:
         free = [k for k in captions if k not in consumed]
         if single:
             return free[0] if free else None  # e.g. a map with a rotated caption beside it
-        below = [k for k in free if rows[k].horizontal and 0 <= rows[k].y0 - region.y1 < 3 * self.p["line_pitch"]]
-        return min(below, key=lambda k: rows[k].y0) if below else None
+        pitch = self.p["line_pitch"]
+        side = lambda k: rows[k].horizontal and (rows[k].x1 <= region.x0 + 4 or rows[k].x0 >= region.x1 - 4)  # noqa: E731
+        # a caption set beside the figure, level with its top (Springer's side captions)
+        level = [k for k in free if side(k) and abs(rows[k].y0 - region.y0) <= pitch]
+        if level:
+            return level[0]
+        below = [k for k in free if rows[k].horizontal and 0 <= rows[k].y0 - region.y1 < 3 * pitch]
+        if below:
+            return min(below, key=lambda k: rows[k].y0)
+        beside = [k for k in free if side(k) and region.y0 - 4 <= rows[k].y0 <= (region.y0 + region.y1) / 2]
+        return min(beside, key=lambda k: rows[k].y0) if beside else None
 
     def _is_body_text(self, r: Row, region: pymupdf.Rect) -> bool:
         return r.horizontal and self._kind_size(r) == "body" and not pymupdf.Rect(r.bbox) in region
@@ -1161,7 +1922,13 @@ class Extractor:
         infos = sorted(page.get_image_info(xrefs=True), key=lambda x: -abs(pymupdf.Rect(x["bbox"])))
         if not infos:
             return None
-        return self._save_image(page, infos[0], pymupdf.Rect(infos[0]["bbox"]) & unrotated_rect(page), "cover")
+        box = pymupdf.Rect(infos[0]["bbox"]) & unrotated_rect(page)
+        # more than the one picture shows: a second picture drawn over it (the title set
+        # as a masked image), or text: the cover is the whole page, rendered
+        over = [i for i in infos[1:] if pymupdf.Rect(i["bbox"]).intersects(box)]
+        if over or page.get_text("text").strip():
+            return self._save_image(page, {"transform": (0, 0, 0, 0, 0, 0)}, unrotated_rect(page), "cover")
+        return self._save_image(page, infos[0], box, "cover")
 
 
 def extract(pdf_path: Path, params: dict, overrides: dict, out_dir: Path,
@@ -1171,24 +1938,26 @@ def extract(pdf_path: Path, params: dict, overrides: dict, out_dir: Path,
         for b in sec["blocks"]:
             b.pop("_page", None)
             b.pop("_y1", None)
+            b.pop("_size", None)
     _apply_replacements(doc, overrides.get("text_replace", []))
     _demote_refs(doc)
     review += _heading_case(doc, overrides.get("heading_case", {}))
     return doc, review
 
 
-def _demote_refs(node: object, has_notes: bool = True) -> None:
-    """In a section without footnotes, superscript digits are exponents, not note refs."""
+def _demote_refs(node: object, numbers: frozenset | None = None) -> None:
+    """Superscript digits that no footnote of their section answers are exponents ("s²"),
+    not note refs."""
     if isinstance(node, dict):
         if "notes" in node and "blocks" in node:
-            has_notes = bool(node["notes"])
-        if node.get("s") == "ref" and not has_notes:
+            numbers = frozenset(n["n"] for n in node["notes"])
+        if node.get("s") == "ref" and numbers is not None and node["t"] not in numbers:
             node["s"] = "sup"
         for v in node.values():
-            _demote_refs(v, has_notes)
+            _demote_refs(v, numbers)
     elif isinstance(node, list):
         for v in node:
-            _demote_refs(v, has_notes)
+            _demote_refs(v, numbers)
 
 
 def _heading_case(doc: dict, cases: dict[str, str]) -> list[dict]:

@@ -19,7 +19,7 @@ def add_run(runs: list[Run], text: str, style: str = "") -> None:
     """Append text to runs, merging with the previous run when styles match."""
     if not text:
         return
-    if runs and runs[-1]["s"] == style and style != "ref":
+    if runs and runs[-1]["s"] == style and style not in ("ref", "math"):  # each its own
         runs[-1]["t"] += text
     else:
         runs.append({"t": text, "s": style})

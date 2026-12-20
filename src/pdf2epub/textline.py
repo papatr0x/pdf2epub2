@@ -147,6 +147,14 @@ def document_rows(pdf_path: Path) -> list[list[Row]]:
     return _DOCUMENT_ROWS[key]
 
 
+TEX_MATH_ITALIC = re.compile(r"^(MT2B?MIT|CMMI|CMBX?MI)", re.I)
+TEX_MI_PUNCT = {":": ".", ";": ","}  # math italic sets its period and comma at these codes
+
+
+def _tex_math(c: str, font: str) -> str:
+    return TEX_MI_PUNCT.get(c, c) if TEX_MATH_ITALIC.match(font) else c
+
+
 def page_rows(page: pymupdf.Page) -> list[Row]:
     """Return the page's visual rows, sorted top to bottom."""
     raw = page.get_text("rawdict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP)
@@ -154,7 +162,8 @@ def page_rows(page: pymupdf.Page) -> list[Row]:
     for block in raw["blocks"]:
         for line in block.get("lines", []):
             chars = [
-                Char(ch["c"], *ch["bbox"], span["size"], span["font"], span["flags"], ch["origin"][1])
+                Char(_tex_math(ch["c"], span["font"]), *ch["bbox"], span["size"], span["font"], span["flags"],
+                     ch["origin"][1])
                 for span in line["spans"]
                 for ch in span["chars"]
             ]

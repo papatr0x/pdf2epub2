@@ -1,0 +1,518 @@
+{
+  "about": "Pages of each book that exercise a hard or once-broken case. `page` is the PDF page as a viewer numbers it (1 = first). A page may carry several cases. Build the excerpts with `uv run pdf2epub-excerpts make`, check them with `uv run pdf2epub-excerpts run`.",
+  "books": [
+    {
+      "pdf": "A Concise History of Austria -- Steven Beller.pdf",
+      "cases": [
+        {
+          "page": 1,
+          "check": "cover image is the EPUB cover"
+        },
+        {
+          "page": 2,
+          "check": "unnumbered page before the introduction"
+        },
+        {
+          "page": 3,
+          "check": "introduction opens with its chapter title"
+        },
+        {
+          "page": 4,
+          "check": "Illustration 1 placed after the paragraph it interrupts, with its caption"
+        },
+        {
+          "page": 8,
+          "check": "paragraph runs on to the next page (page-break marker inside it)"
+        },
+        {
+          "page": 9,
+          "check": "paragraph carried over from the page before"
+        },
+        {
+          "page": 12,
+          "check": "chapter opening; section head in small caps"
+        },
+        {
+          "page": 15,
+          "check": "footnote reference linked to its note"
+        },
+        {
+          "page": 43,
+          "check": "chapter opening: epigraph quote, unindented first paragraph, footnote"
+        },
+        {
+          "page": 167,
+          "check": "one figure made of two pictures under one caption"
+        },
+        {
+          "page": 284,
+          "check": "one figure made of two pictures under one caption"
+        },
+        {
+          "page": 313,
+          "check": "footnote; the conclusion opens after a map"
+        },
+        {
+          "page": 320,
+          "check": "guide to further reading: heads, small type, entries with hanging indent"
+        },
+        {
+          "page": 326,
+          "check": "series list in small type"
+        }
+      ]
+    },
+    {
+      "pdf": "Solving mathematical problems _ a personal perspective -- Terence Tao.pdf",
+      "cases": [
+        {
+          "page": 1,
+          "check": "cover"
+        },
+        {
+          "page": 2,
+          "check": "half title page"
+        },
+        {
+          "page": 4,
+          "check": "title page: title with subtitle, author"
+        },
+        {
+          "page": 5,
+          "check": "copyright page"
+        },
+        {
+          "page": 6,
+          "check": "dedication page"
+        },
+        {
+          "page": 8,
+          "check": "contents page dropped (the EPUB has its own)"
+        },
+        {
+          "page": 9,
+          "check": "preface opens: chapter head, epigraph quote"
+        },
+        {
+          "page": 10,
+          "check": "figure; unindented paragraphs after a blank line; section head"
+        },
+        {
+          "page": 12,
+          "check": "second preface opens"
+        },
+        {
+          "page": 13,
+          "check": "signature set flush right"
+        },
+        {
+          "page": 14,
+          "check": "chapter opening: epigraph with attribution, bullet list"
+        },
+        {
+          "page": 16,
+          "check": "numbered items and bullets with hanging turnover lines"
+        },
+        {
+          "page": 17,
+          "check": "figure inside the running text; list items"
+        },
+        {
+          "page": 20,
+          "check": "display equations as images and as text lines"
+        },
+        {
+          "page": 29,
+          "check": "table"
+        },
+        {
+          "page": 55,
+          "check": "quadratic formula as a display (radical, fraction)"
+        },
+        {
+          "page": 56,
+          "check": "problem box with stacked fractions (known: fractions come out flattened)"
+        },
+        {
+          "page": 62,
+          "check": "chapter opening with figure, epigraph and attribution"
+        },
+        {
+          "page": 83,
+          "check": "table"
+        },
+        {
+          "page": 112,
+          "check": "references with hanging indent"
+        },
+        {
+          "page": 114,
+          "check": "two-column index: entries, sub-entries, linked page numbers"
+        },
+        {
+          "page": 115,
+          "check": "index continued; turnover lines"
+        }
+      ]
+    },
+    {
+      "pdf": "Tools of the Mind - The Vygotskian Approach to Early.pdf",
+      "drop_filler_pages": true,
+      "cases": [
+        {
+          "page": 1,
+          "check": "cover"
+        },
+        {
+          "page": 2,
+          "check": "praise blurb page"
+        },
+        {
+          "page": 3,
+          "check": "filler page with the publisher's stripe is dropped (--drop-filler-pages)"
+        },
+        {
+          "page": 4,
+          "check": "title page names both authors"
+        },
+        {
+          "page": 5,
+          "check": "copyright page"
+        },
+        {
+          "page": 6,
+          "check": "dedication: short centred lines"
+        },
+        {
+          "page": 7,
+          "check": "filler page is dropped"
+        },
+        {
+          "page": 8,
+          "check": "contents page dropped"
+        },
+        {
+          "page": 10,
+          "check": "foreword: list items, unindented paragraph"
+        },
+        {
+          "page": 11,
+          "check": "unindented paragraph after a blank line"
+        },
+        {
+          "page": 15,
+          "check": "filler page is dropped"
+        },
+        {
+          "page": 16,
+          "check": "section page: chapter list whose long title hangs onto a second line ('... of Child / Development')"
+        },
+        {
+          "page": 17,
+          "check": "filler page is dropped"
+        },
+        {
+          "page": 18,
+          "check": "chapter opening; blank line kept after 'over her work.'"
+        },
+        {
+          "page": 19,
+          "check": "section heads; running head with a diamond is dropped"
+        },
+        {
+          "page": 26,
+          "check": "list items; level-2 and level-3 heads"
+        },
+        {
+          "page": 28,
+          "check": "block quote with attribution"
+        },
+        {
+          "page": 40,
+          "check": "table printed as an image, with its caption; Table 2.1 drawn as a grid: a table with a bold header row"
+        },
+        {
+          "page": 41,
+          "check": "table printed as an image, with its caption; Table 2.2 grid: wrapped cell text joined into one paragraph"
+        },
+        {
+          "page": 42,
+          "check": "table printed as an image, with its caption; Table 2.3 grid table"
+        },
+        {
+          "page": 53,
+          "check": "diamond bullets become an unordered list; level-4 heads"
+        },
+        {
+          "page": 69,
+          "check": "diamond bullet list"
+        },
+        {
+          "page": 78,
+          "check": "subscripts and superscripts in running text"
+        },
+        {
+          "page": 127,
+          "check": "short centred line taken as a display"
+        },
+        {
+          "page": 165,
+          "check": "Table 11.1 grid: cells listing several items keep one item per line"
+        },
+        {
+          "page": 166,
+          "check": "table image with caption"
+        },
+        {
+          "page": 178,
+          "check": "small type block"
+        },
+        {
+          "page": 217,
+          "check": "Table 14.1 printed as an image; Table 14.1 grid table under a paragraph that mentions it"
+        },
+        {
+          "page": 218,
+          "check": "table continued on the next page (image, no caption)"
+        },
+        {
+          "page": 253,
+          "check": "Elkonin boxes: one figure from three drawings, with caption"
+        },
+        {
+          "page": 274,
+          "check": "references with hanging indent"
+        },
+        {
+          "page": 298,
+          "check": "index"
+        },
+        {
+          "page": 299,
+          "check": "index continued"
+        }
+      ]
+    },
+    {
+      "pdf": "experimentation-in-software-engineering_compress.pdf",
+      "cases": [
+        {
+          "page": 1,
+          "check": "cover: the title is a masked picture over the background, so the whole page is rendered"
+        },
+        {
+          "page": 2,
+          "check": "half title page"
+        },
+        {
+          "page": 4,
+          "check": "title page: six authors set apart by symbol-font bullets (U+FFFD), shown as middle dots"
+        },
+        {
+          "page": 5,
+          "check": "copyright page: addresses in two columns read column by column; © set as c plus a circle glyph"
+        },
+        {
+          "page": 6,
+          "check": "foreword is body text"
+        },
+        {
+          "page": 7,
+          "check": "foreword signature"
+        },
+        {
+          "page": 8,
+          "check": "preface with a signature"
+        },
+        {
+          "page": 10,
+          "check": "bullet list; signature"
+        },
+        {
+          "page": 16,
+          "check": "booktabs table in the preface: one-cell lines leave gaps between rows; header and cells wrap onto lines below; caption above the top rule"
+        },
+        {
+          "page": 19,
+          "check": "acknowledgements signature"
+        },
+        {
+          "page": 20,
+          "check": "contents page dropped"
+        },
+        {
+          "page": 26,
+          "check": "chapter opening: Springer DOI/copyright footer dropped; footnote reference"
+        },
+        {
+          "page": 27,
+          "check": "Fig. 1.1 with caption; bullet list"
+        },
+        {
+          "page": 29,
+          "check": "description terms with hanging indent (Scientific, Engineering)"
+        },
+        {
+          "page": 35,
+          "check": "Table 2.1: caption set beside the ruled table; table keeps its columns"
+        },
+        {
+          "page": 42,
+          "check": "ruled table; small type"
+        },
+        {
+          "page": 62,
+          "check": "description list Nominal / Ordinal / Interval; footnote at the page foot; inline math images"
+        },
+        {
+          "page": 63,
+          "check": "description carried over the page break; Ratio term"
+        },
+        {
+          "page": 75,
+          "check": "Table 4.1 printed sideways: turned image with its caption"
+        },
+        {
+          "page": 93,
+          "check": "ruled table whose rows are mostly one cell (Table 5.4): wide gaps between two-cell rows, bottom rule far below"
+        },
+        {
+          "page": 97,
+          "check": "two figures on one page, each with its own caption (Fig. 6.2, 6.3)"
+        },
+        {
+          "page": 107,
+          "check": "Tables 7.2 and 7.3: ruled tables with wrapped header lines joined into one header row"
+        },
+        {
+          "page": 111,
+          "check": "hypothesis descriptions with inline math"
+        },
+        {
+          "page": 119,
+          "check": "Table 8.6 two-stage nested design: stacked header rows with spanning cells (colspan); Table 8.7"
+        },
+        {
+          "page": 125,
+          "check": "Table 8.10 with its section rows kept in one table; Table 8.11"
+        },
+        {
+          "page": 144,
+          "check": "display equation; figure; table"
+        },
+        {
+          "page": 149,
+          "check": "Fig. 10.3 and 10.4 (box plot) as separate figures"
+        },
+        {
+          "page": 150,
+          "check": "side captions: Fig. 10.5/10.6 without the axis labels level with them"
+        },
+        {
+          "page": 151,
+          "check": "Fig. 10.7 pie chart and Fig. 10.8, side captions"
+        },
+        {
+          "page": 156,
+          "check": "description starting a page (Applicability) and the next one (Power)"
+        },
+        {
+          "page": 157,
+          "check": "description terms (parametric / non-parametric tests)"
+        },
+        {
+          "page": 158,
+          "check": "test description in small type (Input / Null hypothesis / Criterion) with scrambled math"
+        },
+        {
+          "page": 160,
+          "check": "Table 10.7: test description table with formulas in cells"
+        },
+        {
+          "page": 161,
+          "check": "tables whose cells hold scrambled math (alpha subscripts, |t0|); a formula stacked over several lines of a cell (Table 10.8 Calculations) drawn whole"
+        },
+        {
+          "page": 162,
+          "check": "Tables 10.10 and 10.11: test description tables"
+        },
+        {
+          "page": 163,
+          "check": "Tables 10.12 and 10.13: test description tables"
+        },
+        {
+          "page": 164,
+          "check": "Tables 10.14 and 10.15: test description tables"
+        },
+        {
+          "page": 166,
+          "check": "table set inside a table cell, with its own narrower rules: two tables (Table 10.17)"
+        },
+        {
+          "page": 167,
+          "check": "Tables 10.19 to 10.21: data tables"
+        },
+        {
+          "page": 173,
+          "check": "full-page ruled table whose one-cell lines leave gaps: one table (Table 11.1)"
+        },
+        {
+          "page": 188,
+          "check": "Fig. 12.3: caption beside the figure, figure labels skipped"
+        },
+        {
+          "page": 190,
+          "check": "Tables 12.3 and 12.4: tables without false spanning header cells"
+        },
+        {
+          "page": 194,
+          "check": "Result 1..4 descriptions inside a numbered list"
+        },
+        {
+          "page": 195,
+          "check": "one-line Result descriptions; short line held, not a display"
+        },
+        {
+          "page": 204,
+          "check": "footnotes at the foot of a page"
+        },
+        {
+          "page": 205,
+          "check": "ANOVA tables at the page foot are tables, not footnotes"
+        },
+        {
+          "page": 206,
+          "check": "Fig. 13.2 with vertical axis labels"
+        },
+        {
+          "page": 208,
+          "check": "Fig. 13.4: statistics output drawn with rules stays a picture, not a table"
+        },
+        {
+          "page": 209,
+          "check": "Fig. 13.5 side caption sharing its first line with the diagram's top labels: labels kept in the picture"
+        },
+        {
+          "page": 220,
+          "check": "Pred. Size / Pred. Time descriptions; the indented paragraph after them is not one"
+        },
+        {
+          "page": 227,
+          "check": "Table A.5 with turned column heads"
+        },
+        {
+          "page": 236,
+          "check": "Table B.5 printed sideways, caption with appendix number"
+        },
+        {
+          "page": 246,
+          "check": "index"
+        },
+        {
+          "page": 247,
+          "check": "index continued; a page number from the copyright footer is not an entry"
+        }
+      ]
+    }
+  ]
+}

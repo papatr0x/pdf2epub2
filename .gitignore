@@ -12,6 +12,7 @@ wheels/
 # Local tools and outputs
 tools/
 out/
+excerpts/
 *.pdf
 *.epub
 

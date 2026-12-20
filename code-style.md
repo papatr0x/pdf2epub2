@@ -19,6 +19,7 @@ src/pdf2epub/
   epub.py       # stage 4: document.json -> EPUB 3 (reflowable)
   validate.py   # stage 5: epubcheck + content checks -> validation.md
   model.py      # run helpers and JSON I/O shared between stages
+  excerpts.py   # regression checks on the hard pages of each book (tests/excerpts.json)
 out/<book>/     # working files; overrides.json holds model/hand decisions (the EPUB goes next to the PDF)
 ```
 
@@ -50,3 +51,19 @@ uv run python -m unittest discover tests     # unit tests (standard library only
 ```
 Validation runs `tools/epubcheck-*/epubcheck.jar` automatically when present, and fails
 when less than 99% of the PDF's words and numbers reach the EPUB.
+
+## Regression checks
+- Check changes against the excerpts, not the whole books: `tests/excerpts.json`
+  lists the hard pages of each book (`page` as a PDF viewer numbers it), each with
+  what it exercises. A page may hold several cases.
+- `uv run pdf2epub-excerpts make` copies those pages, unchanged, into
+  `excerpts/<book>.pdf`, with the book's params remapped and the book-wide context
+  (vocabulary, soft hyphens, math fonts, filler pages, page labels). It needs
+  `out/<book>/params.json`: rerun `make` after reanalyzing a book or editing the list.
+- `uv run pdf2epub-excerpts run [book]` converts the excerpts (seconds) and prints,
+  page by page, what changed since the accepted results, with the cases on that page.
+  It exits 1 if anything changed. Review the changes; when they are intended,
+  `uv run pdf2epub-excerpts accept [book]`.
+- When a new case comes up (a bug fixed, a new kind of page), add its page to
+  `tests/excerpts.json`, then `make`, `run`, `accept`.
+- `excerpts/` holds book pages and text: it stays out of git.

@@ -17,6 +17,7 @@ pdf2epub-extract = "pdf2epub.cli:extract_main"
 pdf2epub-review = "pdf2epub.cli:review_main"
 pdf2epub-build = "pdf2epub.cli:build_main"
 pdf2epub-validate = "pdf2epub.cli:validate_main"
+pdf2epub-excerpts = "pdf2epub.excerpts:main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
