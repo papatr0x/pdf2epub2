@@ -38,6 +38,8 @@ blockquote { margin: 0.8em 2em; font-size: 0.92em; }
 blockquote p { text-indent: 0; text-align: left; }
 p.spaced { margin-top: 1em; }
 p.small { font-size: 0.92em; text-indent: 0; text-align: left; margin-top: 0.3em; }
+ul { margin: 0.4em 0; padding-left: 1.5em; list-style-type: disc; }
+ul li { margin: 0.3em 0; text-align: left; }
 p.item { text-indent: -1.1em; padding-left: 1.1em; text-align: left; margin: 0.3em 0; }
 p.attrib { text-indent: 0; text-align: right; }
 p.signature { text-indent: 0; text-align: right; margin: 1.2em 0; }
@@ -263,10 +265,18 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
     box = None
     in_index = False
     terms = index_terms(sec["blocks"])
+    in_list = False
     for b in sec["blocks"]:
         if b["t"] == "pb":  # a page starts here: mark it inside whatever is open
-            parts.append(pagebreak_html(b["n"]))
+            if in_list:  # inside the last list item: a list holds only items
+                parts[-1] = parts[-1][:-len("</li>")] + pagebreak_html(b["n"]) + "</li>"
+            else:
+                parts.append(pagebreak_html(b["n"]))
             continue
+        is_bullet = b["t"] == "p" and bool(b.get("bullet"))
+        if in_list and (not is_bullet or b.get("box") != box):
+            parts.append("</ul>")
+            in_list = False
         if in_index != (b["t"] == "ix"):  # index entries, one column: paginated readers balance CSS columns over the whole index, not per page
             parts.append('<div class="index">' if not in_index else "</div>")
             in_index = not in_index
@@ -290,6 +300,11 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
             hid = f' id="{b["id"]}"' if b.get("id") else ""
             cls = ' class="sized"' if b.get("style") == "sized" else ""
             parts.append(f'<{b["t"]}{hid}{cls}>{runs_html(b["runs"], sid)}</{b["t"]}>')
+        elif is_bullet:
+            if not in_list:
+                parts.append("<ul>")
+                in_list = True
+            parts.append(f"<li>{runs_html(b['runs'], sid)}</li>".replace("\n", "<br/>"))
         elif b["t"] == "p":
             classes = [c for c in (b.get("cls"), "spaced" if b.get("space") is True else "") if c and c != "quote"]
             attr = f' class="{" ".join(classes)}"' if classes else ""
@@ -318,6 +333,8 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
                 fig_ids.add(fid)
                 fid = f' id="{fid}"'
             parts.append(f"<figure{fid}>{imgs}{cap}</figure>")
+    if in_list:
+        parts.append("</ul>")
     if in_quote:
         parts.append("</blockquote>")
     if box:

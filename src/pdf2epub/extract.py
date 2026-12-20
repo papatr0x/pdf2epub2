@@ -36,6 +36,7 @@ EQ_TAG = re.compile(r"\(\d+\)\s*$")
 MATH_FONT = re.compile(r"^(MT(SYN|MI|EX)|CM(MI|SY|EX)|MSAM|MSBM|Symbol|MathematicalPi)", re.I)
 PAREN_ITEM = re.compile(r"\s*\(")  # an item marker in parentheses, which a reference can look like
 ITEM_START = re.compile(r"\s*(?:[•◦▪‣◆♦●■]|\((?:[a-z]|[ivx]{1,4}|\d{1,2})\))\s")
+BULLET = re.compile(r"\s*[•◦▪‣◆♦●■]\s")  # the mark of an unordered list item
 TAB_ITEM = re.compile(r"\s*(?:\d{1,2}|[a-z])\.?\t")  # "1.<tab>", "a.<tab>": the tab sets the hanging indent
 
 
@@ -154,6 +155,18 @@ def render_unrotated(page: pymupdf.Page, clip: pymupdf.Rect, zoom: float, rotate
         return page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom).prerotate(rotate), clip=clip)
     finally:
         page.set_rotation(original)
+
+
+def _strip_bullet(runs: list[Run]) -> None:
+    """Drop the bullet mark and the space after it from the start of an item."""
+    while runs and not runs[0]["t"].strip():
+        runs.pop(0)
+    if runs:
+        runs[0]["t"] = BULLET.sub("", runs[0]["t"], count=1).lstrip()
+        if not runs[0]["t"]:
+            runs.pop(0)
+            if runs:
+                runs[0]["t"] = runs[0]["t"].lstrip()
 
 
 def hangs_under(x0: float, x1: float, last: str, r: Row, left: float, right: float,
@@ -788,6 +801,9 @@ class Extractor:
         if is_item(r) and not wrapped:  # "• ..." / "(a) ..." opens a list item
             self._close_para()
             self.cur = {"t": "p", "cls": "item", "runs": self._refs(copy_runs(r.runs))}
+            if BULLET.match(plain(self.cur["runs"])):  # an unordered list: the reader draws the mark
+                self.cur["bullet"] = True
+                _strip_bullet(self.cur["runs"])
             self.item_x = r.x0
             return
         if self.cur is not None and self.cur["cls"] == "item":

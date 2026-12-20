@@ -136,6 +136,25 @@ class HangingLines(unittest.TestCase):
         self.assertFalse(hangs_under(84, 430, "1", r, 66, 441, 18))
 
 
+class BulletLists(unittest.TestCase):
+    def test_bullet_mark_is_removed(self):
+        from pdf2epub.extract import _strip_bullet
+        runs = [{"t": "◆  Each higher mental function", "s": ""}]
+        _strip_bullet(runs)
+        self.assertEqual(plain(runs), "Each higher mental function")
+
+    def test_consecutive_bullets_form_one_list_across_a_page(self):
+        from pdf2epub.epub import section_html
+        item = lambda t: {"t": "p", "cls": "item", "bullet": True, "runs": [{"t": t, "s": ""}]}
+        sec = {"id": "s1", "notes": [], "blocks": [
+            {"t": "h1", "runs": [{"t": "T", "s": ""}]}, item("one"), {"t": "pb", "n": "7"}, item("two"),
+            {"t": "p", "cls": "", "runs": [{"t": "after", "s": ""}]}]}
+        html = section_html(sec)
+        self.assertEqual(html.count("<ul>"), 1)
+        self.assertIn('<li>one<span epub:type="pagebreak"', html)
+        self.assertIn("<li>two</li>\n</ul>\n<p>after</p>", html)
+
+
 class TitlePageAuthors(unittest.TestCase):
     def rows(self, *lines):
         from types import SimpleNamespace
