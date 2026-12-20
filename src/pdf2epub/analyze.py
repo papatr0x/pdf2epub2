@@ -81,6 +81,10 @@ def analyze(pdf_path: Path) -> tuple[dict, str]:
     title_page = next((int(p) for p, role in front.items() if role == "title"), None)
     if title_page is not None:
         meta["title"] = frontmatter.refine_title(meta["title"], pages[title_page][1])
+        authors = frontmatter.refine_authors(meta["author"], pages[title_page][1])
+        if len(authors) > 1:
+            meta["authors"] = authors
+            meta["author"] = " and ".join([", ".join(authors[:-1]), authors[-1]])
 
     params = {
         "source": str(pdf_path),

@@ -115,5 +115,21 @@ class PageMarkers(unittest.TestCase):
         self.assertEqual(plain(runs), "abc def")
 
 
+class TitlePageAuthors(unittest.TestCase):
+    def rows(self, *lines):
+        from types import SimpleNamespace
+        return [SimpleNamespace(text=t) for t in lines]
+
+    def test_co_authors_named_on_the_title_page(self):
+        from pdf2epub.frontmatter import refine_authors
+        rows = self.rows("Tools of the Mind", "Third Edition", "Elena Bodrova and Deborah Leong")
+        self.assertEqual(refine_authors("Elena Bodrova", rows), ["Elena Bodrova", "Deborah Leong"])
+
+    def test_single_author_is_kept(self):
+        from pdf2epub.frontmatter import refine_authors
+        rows = self.rows("Solving Mathematical Problems", "Terence Tao", "Oxford and New York")
+        self.assertEqual(refine_authors("Terence Tao", rows), ["Terence Tao"])
+
+
 if __name__ == "__main__":
     unittest.main()

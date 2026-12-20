@@ -112,6 +112,21 @@ def refine_title(current: str, rows: list[Row]) -> str:
     return current
 
 
+AUTHOR_JOIN = re.compile(r",?\s+(?:and|&|y|und|et)\s+|,\s+")
+
+
+def refine_authors(current: str, rows: list[Row]) -> list[str]:
+    """The title page's author line when it names the PDF's author among others
+    ("Elena Bodrova and Deborah Leong" where the metadata kept only the first)."""
+    for r in rows:
+        line = " ".join(r.text.split())
+        names = [n.strip() for n in AUTHOR_JOIN.split(line) if n.strip()]
+        if len(names) > 1 and _norm(current) in map(_norm, names) \
+                and all(1 < len(n.split()) <= 4 and n[:1].isupper() for n in names):
+            return names
+    return [current]
+
+
 def _groups(rows: list[Row], join_lines: bool) -> list[dict]:
     """Consecutive rows of the same size/font close together form one text group.
 

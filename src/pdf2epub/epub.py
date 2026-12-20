@@ -481,12 +481,14 @@ def _opf(meta: dict, book_id: str, modified: str, spine: list[tuple[str, str]],
              f'<reference type="text" title="Start" href="{first_text}"/>']
     if cover:
         guide.insert(0, '<reference type="cover" title="Cover" href="text/cover.xhtml"/>')
+    creators = "\n".join(f"<dc:creator>{escape(a)}</dc:creator>"
+                         for a in meta.get("authors") or [meta.get("author", "")])  # one per person
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid" xml:lang="{meta.get('language', 'en')}">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
 <dc:identifier id="bookid">{book_id}</dc:identifier>
 <dc:title>{escape(meta['title'])}</dc:title>
-<dc:creator>{escape(meta.get('author', ''))}</dc:creator>
+{creators}
 <dc:language>{meta.get('language', 'en')}</dc:language>
 <meta property="dcterms:modified">{modified}</meta>
 {cover_meta}

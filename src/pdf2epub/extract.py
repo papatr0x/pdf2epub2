@@ -27,6 +27,7 @@ from pdf2epub.vector import figure_regions, is_label, page_art
 PROSE_WORD = re.compile(r"(?<!\S)[a-z]{4,}[,.;:]?(?!\S)")
 BOX_LABEL = re.compile(r"\s*(Exercise|Problem|Example|Theorem|Lemma|Proposition|Corollary|Definition|Remark|Note)\s+\d+(\.\d+)*\b", re.I)
 INDEX_LOCATOR_END = re.compile(r"(\d|\b[ivxlc]+)\s*$")  # an index line ending with its page numbers
+FILLER_REPEATS = 3  # textless pages sharing one picture before it counts as filler
 SOFT_BREAKS_MIN = 20  # line-end soft hyphens that show the book marks its word breaks that way
 URL_BREAK = r"(https?:|www\.)\S*[/.\-_]"  # a web address broken at the end of a line
 BIBLIO_TITLE = re.compile(r"^(references|bibliography|works cited|sources|literature)$", re.I)
@@ -155,8 +156,22 @@ def render_unrotated(page: pymupdf.Page, clip: pymupdf.Rect, zoom: float, rotate
         page.set_rotation(original)
 
 
+def filler_pages(doc: pymupdf.Document) -> set[int]:
+    """Pages with no text whose only picture (a publisher's logo, an ornament) recurs on
+    other such pages: the print layout's way of filling a blank page."""
+    textless: dict[int, set[int]] = {}
+    for pno, page in enumerate(doc):
+        if pno and not page.get_text().strip():
+            xrefs = {i["xref"] for i in page.get_image_info(xrefs=True)}
+            if len(xrefs) == 1:
+                textless[pno] = xrefs
+    seen = Counter(x for xrefs in textless.values() for x in xrefs)
+    return {pno for pno, xrefs in textless.items() if seen[next(iter(xrefs))] >= FILLER_REPEATS}
+
+
 class Extractor:
-    def __init__(self, pdf_path: Path, params: dict, overrides: dict, out_dir: Path):
+    def __init__(self, pdf_path: Path, params: dict, overrides: dict, out_dir: Path,
+                 drop_filler: bool = False):
         self.doc = pymupdf.open(pdf_path)
         self.pdf_path = pdf_path
         self.p = params
@@ -187,6 +202,7 @@ class Extractor:
         self.item_x: float | None = None  # x0 of the open list item's marker
         self._index_tail = ""  # text of the last index line read
         self.page_labels = page_labels(self.doc, self.p)
+        self.filler_pages = filler_pages(self.doc) if drop_filler else set()
         self.pb_inline: str | None = None  # page number to mark where the open paragraph continues
         self.pb_block: str | None = None  # page number to mark before the next block
         self.open_box: tuple[str, int] | None = None  # (box id, page) of a box reaching the page foot
@@ -251,6 +267,9 @@ class Extractor:
                 self.pb_inline = label
             else:
                 self.pb_block = label
+        if pno in self.filler_pages:
+            self.stats["filler_pages"] += 1  # a blank page with only the publisher's logo
+            return
         rows = [r for r in rows if not self._is_boilerplate(r)]
         figures, consumed = self._figures(pno, page, rows)
         rows = [r for k, r in enumerate(rows) if k not in consumed]
@@ -1108,8 +1127,9 @@ class Extractor:
         return self._save_image(page, infos[0], pymupdf.Rect(infos[0]["bbox"]) & unrotated_rect(page), "cover")
 
 
-def extract(pdf_path: Path, params: dict, overrides: dict, out_dir: Path) -> tuple[dict, list[dict]]:
-    doc, review = Extractor(pdf_path, params, overrides, out_dir).run()
+def extract(pdf_path: Path, params: dict, overrides: dict, out_dir: Path,
+            drop_filler: bool = False) -> tuple[dict, list[dict]]:
+    doc, review = Extractor(pdf_path, params, overrides, out_dir, drop_filler).run()
     for sec in doc["sections"]:
         for b in sec["blocks"]:
             b.pop("_page", None)

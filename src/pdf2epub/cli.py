@@ -61,14 +61,14 @@ def stage_analyze(p: Paths, force: bool = True) -> None:
     print(f"[analyze] {p.params}")
 
 
-def stage_extract(p: Paths) -> None:
+def stage_extract(p: Paths, drop_filler: bool = False) -> None:
     from pdf2epub.extract import extract
     from pdf2epub.review import load_overrides
 
     if not p.params.exists():
         sys.exit(f"error: {p.params} not found: run the analyze stage first (pdf2epub without --from)")
 
-    doc, review = extract(p.pdf, read_json(p.params), load_overrides(p.overrides), p.dir)
+    doc, review = extract(p.pdf, read_json(p.params), load_overrides(p.overrides), p.dir, drop_filler)
     write_json(p.document, doc)
     write_json(p.review_json, review)
     n_blocks = sum(len(s["blocks"]) for s in doc["sections"])
@@ -109,6 +109,11 @@ def _parser(description: str) -> argparse.ArgumentParser:
     return ap
 
 
+def _filler_option(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--drop-filler-pages", action="store_true",
+                    help="leave out pages with no text and only a recurring picture (a publisher's logo)")
+
+
 def _paths(args: argparse.Namespace) -> Paths:
     if not args.pdf.is_file():
         sys.exit(f"error: {args.pdf} not found")
@@ -120,6 +125,7 @@ def main() -> None:
     ap.add_argument("--reanalyze", action="store_true", help="recompute params.json even if it exists")
     ap.add_argument("--from", dest="start", choices=STAGES, default="analyze", help="start at this stage")
     ap.add_argument("--no-validate", action="store_true", help="skip the validation stage")
+    _filler_option(ap)
     args = ap.parse_args()
     p = _paths(args)
     from pdf2epub.analyze import ScannedPdfError
@@ -130,7 +136,7 @@ def main() -> None:
         if "analyze" in stages:
             stage_analyze(p, force=args.reanalyze)
         if "extract" in stages:
-            stage_extract(p)
+            stage_extract(p, args.drop_filler_pages)
         todo = stage_review(p) if "review" in stages else 0
         if "build" in stages:
             stage_build(p)
@@ -144,10 +150,15 @@ def main() -> None:
 
 
 def _single(stage: str) -> None:
-    args = _parser(f"pdf2epub stage: {stage}").parse_args()
+    ap = _parser(f"pdf2epub stage: {stage}")
+    if stage == "extract":
+        _filler_option(ap)
+    args = ap.parse_args()
     p = _paths(args)
     if stage == "analyze":
         stage_analyze(p)
+    elif stage == "extract":
+        stage_extract(p, args.drop_filler_pages)
     else:
         globals()[f"stage_{stage}"](p)
 
