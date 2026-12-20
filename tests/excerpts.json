@@ -45,6 +45,10 @@
           "check": "one figure made of two pictures under one caption"
         },
         {
+          "page": 198,
+          "check": "Map 6 (page turned sideways): the publisher's download stamp across its edge is left out of the image"
+        },
+        {
           "page": 284,
           "check": "one figure made of two pictures under one caption"
         },
@@ -410,7 +414,7 @@
         },
         {
           "page": 151,
-          "check": "Fig. 10.7 pie chart and Fig. 10.8, side captions"
+          "check": "Fig. 10.7 pie chart and Fig. 10.8, side captions; the axis label \"y\" on Fig. 10.8's caption line stays in the image"
         },
         {
           "page": 156,
@@ -478,7 +482,7 @@
         },
         {
           "page": 205,
-          "check": "ANOVA tables at the page foot are tables, not footnotes"
+          "check": "ANOVA tables at the page foot are tables, not footnotes; Fig. 13.1 keeps the charts' three-line titles (Box Plot / Grouping / Split By) whole"
         },
         {
           "page": 206,

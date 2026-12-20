@@ -169,6 +169,23 @@ def render_unrotated(page: pymupdf.Page, clip: pymupdf.Rect, zoom: float, rotate
         page.set_rotation(original)
 
 
+def render_without(page: pymupdf.Page, clip: pymupdf.Rect, zoom: float, rotate: int,
+                   hide: list[pymupdf.Rect]) -> pymupdf.Pixmap:
+    """render_unrotated, with the text in `hide` (unrotated) removed first: page furniture
+    such as a publisher's download stamp printed across a figure."""
+    if not hide:
+        return render_unrotated(page, clip, zoom, rotate)
+    tmp = pymupdf.open()
+    tmp.insert_pdf(page.parent, from_page=page.number, to_page=page.number)
+    copy = tmp[0]
+    copy.set_rotation(0)
+    for r in hide:
+        copy.add_redact_annot(r)
+    copy.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                          text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+    return render_unrotated(copy, clip, zoom, rotate)
+
+
 def vector_snippet(doc: pymupdf.Document, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect) -> str:
     """The region `view` of a page as SVG, glyphs drawn as paths: everything outside
     `keep` is removed first, so the file holds only what the region shows."""
@@ -435,6 +452,11 @@ class Extractor:
         if pno in self.filler_pages:
             self.stats["filler_pages"] += 1  # a blank page with only the publisher's logo
             return
+        # page furniture to keep out of figure renders, glyph by glyph and only the middle
+        # of each: a stamp may brush a figure's own labels, and any touch removes a glyph
+        self.furniture = [pymupdf.Rect(c.x0 + 0.3 * (c.x1 - c.x0), c.y0 + 0.3 * (c.y1 - c.y0),
+                                       c.x1 - 0.3 * (c.x1 - c.x0), c.y1 - 0.3 * (c.y1 - c.y0))
+                          for r in rows if self._is_boilerplate(r) for c in r.chars if not c.c.isspace()]
         rows = [r for r in rows if not self._is_boilerplate(r)]
         rows = split_at_rules(page, rows, self.p["line_pitch"])
         self.at = (page, pno)  # for formulas met later in the page (table cells)
@@ -1498,7 +1520,8 @@ class Extractor:
                 r_chars = r.chars[:cut]
                 while r_chars and r_chars[-1].c.isspace():
                     r_chars = r_chars[:-1]
-                band = pymupdf.Rect(rest[0].x0, r.y0 - 2 * r.size, max(c.x1 for c in rest), r.y1 + 2 * r.size)
+                pad = 2 * r.size  # a label sits on or beside the drawing ("y" by an axis)
+                band = pymupdf.Rect(rest[0].x0 - pad, r.y0 - pad, max(c.x1 for c in rest) + pad, r.y1 + pad)
                 if any(a.intersects(band) for a in art):
                     for chars in (r_chars, rest):
                         part = Row(chars, r.dir)
@@ -1789,7 +1812,9 @@ class Extractor:
             cap_row = rows[cap_k] if cap_k is not None else None
             if cap_k is not None:
                 caption = self._caption(rows, cap_k, consumed)
-            for _ in range(2):  # labels inside/around the drawing belong to the figure
+            grown = True
+            while grown:  # labels inside/around the drawing belong to the figure, and the
+                grown = False  # lines stacked on them (a chart's three-line title)
                 for j, r in enumerate(rows):
                     if j in consumed:
                         continue
@@ -1798,6 +1823,7 @@ class Extractor:
                             or (r.horizontal and is_label(r, region, self.p["body_size"])):
                         region |= rb
                         consumed.add(j)
+                        grown = True
             tabled = not caption or re.match(r"\s*table\b", plain(caption), re.I)  # not a figure's grid
             grid = self._grid_table(page, region, rows, consumed) \
                 if tabled and (cap_row is None or cap_row.horizontal) else None
@@ -1809,7 +1835,8 @@ class Extractor:
             region = (region + (-4, -4, 4, 4)) & unrotated_rect(page)
             rotate = self._rotation(cap_row) if cap_row is not None else 0
             zoom = self.p["image_dpi"] / 72
-            pix = render_unrotated(page, region, zoom, rotate)
+            hide = [f for f in self.furniture if f.intersects(region)]
+            pix = render_without(page, region, zoom, rotate, hide)
             path = self.img_dir / f"p{pno:03d}-map{k or ''}.png"
             pix.save(path)
             figures.append(Figure(region.y0, [{"src": f"images/{path.name}", "w": pix.width, "h": pix.height}],
