@@ -36,6 +36,7 @@ h4 { font-size: 1em; font-weight: normal; font-style: italic; margin: 1em 0 0.4e
 h3 + p, h4 + p { text-indent: 0; }
 blockquote { margin: 0.8em 2em; font-size: 0.92em; }
 blockquote p { text-indent: 0; text-align: left; }
+p.spaced { margin-top: 1em; }
 p.small { font-size: 0.92em; text-indent: 0; text-align: left; margin-top: 0.3em; }
 p.item { text-indent: -1.1em; padding-left: 1.1em; text-align: left; margin: 0.3em 0; }
 p.attrib { text-indent: 0; text-align: right; }
@@ -290,8 +291,8 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
             cls = ' class="sized"' if b.get("style") == "sized" else ""
             parts.append(f'<{b["t"]}{hid}{cls}>{runs_html(b["runs"], sid)}</{b["t"]}>')
         elif b["t"] == "p":
-            cls = b.get("cls")
-            attr = f' class="{cls}"' if cls and cls != "quote" else ""
+            classes = [c for c in (b.get("cls"), "spaced" if b.get("space") is True else "") if c and c != "quote"]
+            attr = f' class="{" ".join(classes)}"' if classes else ""
             tag = f'<span class="eqno">{escape(b["tag"])}</span>' if b.get("tag") else ""
             parts.append(f"<p{attr}>{runs_html(b['runs'], sid)}{tag}</p>".replace("\n", "<br/>"))
         elif b["t"] == "table":

@@ -156,6 +156,20 @@ def render_unrotated(page: pymupdf.Page, clip: pymupdf.Rect, zoom: float, rotate
         page.set_rotation(original)
 
 
+def hangs_under(x0: float, x1: float, last: str, r: Row, left: float, right: float,
+                indent: float) -> bool:
+    """A line set deeper than the indented line above it (x0..x1, ending in `last`), which
+    it goes on from: "Chapter 4: ... of Child / Development, ...". That line opened its
+    paragraph indented, no sentence ends on it, and this line's first word would not fit there."""
+    if not (x0 > left + 0.5 * indent and r.x0 > x0 + 0.5 * indent):
+        return False
+    words = r.text.split()
+    if not (last.isalpha() or last in ",:;") or not re.match(r"[^\W\d_]{2}", words[0] if words else ""):
+        return False  # words on both sides: not the pieces of a display formula
+    per_char = (r.x1 - r.x0) / max(len(r.text), 1)
+    return bool(words) and x1 + per_char * (len(words[0]) + 1) > right
+
+
 def filler_pages(doc: pymupdf.Document) -> set[int]:
     """Pages with no text whose only picture (a publisher's logo, an ornament) recurs on
     other such pages: the print layout's way of filling a blank page."""
@@ -550,6 +564,7 @@ class Extractor:
         held: set[int] = set()
         for above, r in zip(flow, flow[1:]):
             continues = (is_item(above) or re.search(r"[\xad-]\s*$", above.text)
+                         or hangs_under(above.x0, above.x1, above.text.rstrip()[-1:], r, left, right, indent)
                          or (id(above) in held and abs(r.x0 - above.x0) < 1))  # the item's next lines
             if r.y0 - above.y1 < 0.6 * pitch and continues:
                 held.add(id(r))
@@ -764,7 +779,7 @@ class Extractor:
         indented = 0.5 * self.p["para_indent"] <= offset <= 3 * self.p["para_indent"]
         gap = self._gap_before(r, pno)
         above = self.prev_row
-        self.prev_row = (pno, r.y1, r.x1, right, r.size, r.text.rstrip()[-1:])
+        self.prev_row = (pno, r.y1, r.x1, right, r.size, r.text.rstrip()[-1:], r.x0)
         # "(8) as it did with (7)": a reference that a full line of running text wraps onto
         # is not a list item (those follow a short line, a gap, or stand indented)
         wrapped = (PAREN_ITEM.match(r.text) and self.cur is not None and self.cur["cls"] in ("", "noindent")
@@ -785,11 +800,17 @@ class Extractor:
         if self.cur is not None and self.cur["cls"] in ("", "noindent") and not indented and not gap:
             self._append_line(self.cur["runs"], r.runs, pno)
             return
+        if self.cur is not None and not gap and above is not None and above[0] == pno \
+                and hangs_under(above[6], above[2], above[5], r, left, right, self.p["para_indent"]):
+            self._append_line(self.cur["runs"], r.runs, pno)  # "Chapter 4: ... of Child / Development..."
+            return
         self._close_para()
         content = _content(self._section().blocks)
         prev = content[-1]["t"] if content else "h1"
         cls = "" if indented or prev in ("h1", "h2", "h3", "h4") else ("noindent" if self.after_break or gap else "")
         self.cur = {"t": "p", "cls": cls, "runs": self._refs(copy_runs(r.runs))}
+        if gap and not self.after_break and prev not in ("h1", "h2", "h3", "h4"):
+            self.cur["space"] = True  # a blank line above it in the PDF: keep the separation
         self.after_break = False
 
     def _gap_before(self, r: Row, pno: int) -> bool:
@@ -803,7 +824,7 @@ class Extractor:
             return True
         # a figure fills the gap: the paragraph goes on around it, unless the line above
         # it ended the paragraph (short and closed by punctuation)
-        _, _, x1, right, size, last = self.prev_row
+        _, _, x1, right, size, last = self.prev_row[:6]
         return x1 < right - 2 * size and last in ".:!?"
 
     def _small_group(self, rows: list[Row], left: float, right: float, pno: int) -> None:

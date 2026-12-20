@@ -115,6 +115,27 @@ class PageMarkers(unittest.TestCase):
         self.assertEqual(plain(runs), "abc def")
 
 
+class HangingLines(unittest.TestCase):
+    def row(self, text, x0, x1):
+        from types import SimpleNamespace
+        return SimpleNamespace(text=text, x0=x0, x1=x1)
+
+    def test_turnover_line_of_an_indented_entry(self):
+        from pdf2epub.extract import hangs_under
+        r = self.row("Development, Learning, and Education", 102, 294)
+        self.assertTrue(hangs_under(84, 415, "d", r, 66, 441, 18))
+
+    def test_next_word_would_have_fit(self):
+        from pdf2epub.extract import hangs_under
+        r = self.row("and more", 102, 160)
+        self.assertFalse(hangs_under(84, 300, "d", r, 66, 441, 18))
+
+    def test_formula_pieces_are_not_joined(self):
+        from pdf2epub.extract import hangs_under
+        r = self.row("1 + 1 11 = 1 + 6 + 4", 102, 300)
+        self.assertFalse(hangs_under(84, 430, "1", r, 66, 441, 18))
+
+
 class TitlePageAuthors(unittest.TestCase):
     def rows(self, *lines):
         from types import SimpleNamespace
