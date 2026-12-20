@@ -10,6 +10,9 @@ dependencies = [
     "pymupdf>=2.1",
 ]
 
+[project.optional-dependencies]
+local = ["mlx-vlm"]  # local model for review decisions and visual checks (Apple Silicon)
+
 [project.scripts]
 pdf2epub = "pdf2epub.cli:main"
 pdf2epub-analyze = "pdf2epub.cli:analyze_main"
@@ -18,6 +21,7 @@ pdf2epub-review = "pdf2epub.cli:review_main"
 pdf2epub-build = "pdf2epub.cli:build_main"
 pdf2epub-validate = "pdf2epub.cli:validate_main"
 pdf2epub-excerpts = "pdf2epub.excerpts:main"
+pdf2epub-assist = "pdf2epub.cli:assist_main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]

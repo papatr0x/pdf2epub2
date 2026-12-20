@@ -287,6 +287,14 @@ class Tables(unittest.TestCase):
         self.assertEqual([plain(c) for c in table["rows"][1]["cells"]],
                          ["Infancy", "Attachment\nObject-oriented actions"])  # an item per line; a wrap joined
         self.assertEqual(len(consumed), len(rows))
+        self.assertEqual(table["widths"], [50.0, 50.0])  # as ruled: 130 of 260 points each
+
+    def test_column_widths_as_printed(self):
+        from pdf2epub.epub import table_html
+        block = {"t": "table", "grid": True, "align": ["l", "l"], "widths": [45.8, 54.2],
+                 "rows": [{"cells": [[{"t": "a", "s": ""}], [{"t": "b", "s": ""}]]}]}
+        self.assertIn('<colgroup><col style="width: 45.8%"/><col style="width: 54.2%"/></colgroup>',
+                      table_html(block, "s1"))
 
     def test_spanning_header_cells_and_cell_breaks(self):
         from pdf2epub.epub import table_html

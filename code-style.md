@@ -4,6 +4,9 @@
 - Python >= 3.12, managed with `uv` (`uv add`, `uv run`). No global installs.
 - Only runtime dependency: `pymupdf`. Everything else from the standard library
   (EPUB is written with `zipfile` + string templates).
+- Optional extra `local` (`uv sync --extra local`): `mlx-vlm`, for `--assist` on
+  Apple Silicon. Import it lazily, only inside `assist.py`; the converter and the
+  tests must run without it.
 - External validator: `tools/epubcheck-*/epubcheck.jar` (Java), not committed.
 
 ## Layout
@@ -19,6 +22,7 @@ src/pdf2epub/
   epub.py       # stage 4: document.json -> EPUB 3 (reflowable)
   validate.py   # stage 5: epubcheck + content checks -> validation.md
   model.py      # run helpers and JSON I/O shared between stages
+  assist.py     # local model (--assist): review cases -> overrides.json, figure check -> assist.md
   excerpts.py   # regression checks on the hard pages of each book (tests/excerpts.json)
 out/<book>/     # working files; overrides.json holds model/hand decisions (the EPUB goes next to the PDF)
 ```
@@ -47,10 +51,22 @@ uv run pdf2epub "<file>.pdf"                 # all stages (reuses params.json)
 uv run pdf2epub "<file>.pdf" --reanalyze     # recompute params.json
 uv run pdf2epub "<file>.pdf" --from extract  # start at a given stage
 uv run pdf2epub-analyze|extract|review|build|validate "<file>.pdf"
+uv run pdf2epub "<file>.pdf" --assist        # + local model: decide review cases, check figures
+uv run pdf2epub-assist "<file>.pdf"          # the same on an existing out/<book>/
 uv run python -m unittest discover tests     # unit tests (standard library only)
 ```
 Validation runs `tools/epubcheck-*/epubcheck.jar` automatically when present, and fails
 when less than 99% of the PDF's words and numbers reach the EPUB.
+
+## Local model (`--assist`)
+- The model never writes book text: it picks between options the script built
+  (join/keep, which words are proper nouns), or only flags (figures). Its answers
+  go to `overrides.json`, so a run is reproducible and hand entries always win.
+- Prefer leaving a case pending over a wrong answer: a line-end hyphen is decided
+  only when two independent questions agree.
+- Default model: `mlx-community/gemma-4-e4b-it-4bit` (`--model` to change it).
+  When changing a prompt, measure it on decided cases (e.g. Austria's
+  `overrides.json`) before and after.
 
 ## Regression checks
 - Check changes against the excerpts, not the whole books: `tests/excerpts.json`

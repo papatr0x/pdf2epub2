@@ -1895,7 +1895,9 @@ class Extractor:
             out_rows[0]["head"] = True  # a header in bold
         consumed.update(inside)
         self.stats["grid_tables"] = self.stats.get("grid_tables", 0) + 1
-        return {"t": "table", "rows": out_rows, "align": ["l"] * ncol, "grid": True}
+        span = xs[-1] - xs[0]  # column widths as printed, so readers need not guess them
+        widths = [round(100 * (xs[j + 1] - xs[j]) / span, 1) for j in range(ncol)]
+        return {"t": "table", "rows": out_rows, "align": ["l"] * ncol, "grid": True, "widths": widths}
 
     def _figure_caption(self, region: pymupdf.Rect, rows: list[Row], captions: list[int],
                         consumed: set[int], single: bool) -> int | None:

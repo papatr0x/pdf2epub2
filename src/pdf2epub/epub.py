@@ -51,7 +51,9 @@ table.data td, table.data th { padding: 0.1em 0.6em; text-align: left; vertical-
 table.data .r { text-align: right; }
 table.data tr.headend th { border-bottom: 1px solid; }
 table.data tr.rule td { border-top: 1px solid; }
+table.grid { width: 100%; table-layout: fixed; }
 table.grid td, table.grid th { border: 1px solid; vertical-align: top; }
+p.tcap { page-break-after: avoid; break-after: avoid; }
 p.eq { text-indent: 0; text-align: center; margin: 0.8em 0; }
 div.index p { text-indent: -1.5em; padding-left: 1.5em; margin: 0; text-align: left; font-size: 0.9em; }
 div.index p.ix1 { padding-left: 2.5em; }
@@ -366,7 +368,7 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
             parts.append(f"<p{attr}>{term}{runs_html(b['runs'], sid)}{tag}</p>".replace("\n", "<br/>"))
         elif b["t"] == "table":
             if b.get("caption"):  # a side caption, set before the table as captions above it are
-                parts.append(f'<p class="small">{runs_html(b["caption"], sid)}</p>')
+                parts.append(f'<p class="small tcap">{runs_html(b["caption"], sid)}</p>')
             parts.append(table_html(b, sid))
         elif b["t"] == "ix":
             cls = f'ix{b["level"]}' + (" gap" if b.get("gap") else "")
@@ -638,6 +640,8 @@ def table_html(b: dict, sid: str) -> str:
     rows = b["rows"]
     last_head = max((k for k, r in enumerate(rows) if r.get("head")), default=-1)
     out = ['<table class="data grid">' if b.get("grid") else '<table class="data">']
+    if b.get("widths"):  # as printed: left to itself a reader may squeeze one column
+        out.append("<colgroup>" + "".join(f'<col style="width: {w}%"/>' for w in b["widths"]) + "</colgroup>")
     for k, r in enumerate(rows):
         tag = "th" if r.get("head") else "td"
         cls = "headend" if k == last_head else ("rule" if r.get("rule") else "")

@@ -10,6 +10,9 @@
 
 Each stage is also available on its own: ``pdf2epub-analyze``, ``pdf2epub-extract``,
 ``pdf2epub-review``, ``pdf2epub-build``, ``pdf2epub-validate``.
+
+With ``--assist`` (or ``pdf2epub-assist`` on its own) a local model answers the pending
+review cases into overrides.json and flags figures that look cut -> out/<book>/assist.md.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ class Paths:
         self.overrides = self.dir / "overrides.json"
         self.epub = pdf.with_suffix(".epub")  # next to the input PDF
         self.validation = self.dir / "validation.md"
+        self.assist = self.dir / "assist.md"
 
 
 def stage_analyze(p: Paths, force: bool = True) -> None:
@@ -85,6 +89,36 @@ def stage_review(p: Paths) -> int:
     return todo
 
 
+def stage_decide(p: Paths, model) -> list[dict]:
+    """Local model answers the pending review cases into overrides.json."""
+    from pdf2epub.assist import decide
+    from pdf2epub.review import load_overrides
+
+    overrides = load_overrides(p.overrides)
+    title = read_json(p.document)["metadata"].get("title", "")
+    asked = decide(read_json(p.review_json), overrides, title, model)
+    if asked:
+        write_json(p.overrides, overrides)
+    print(f"[assist] {sum(a['answer'] is not None for a in asked)} of {len(asked)} case(s) decided -> {p.overrides}")
+    return asked
+
+
+def stage_inspect(p: Paths, model, asked: list[dict]) -> None:
+    """Local model looks at each figure image; writes assist.md."""
+    from pdf2epub.assist import inspect_figures, report
+
+    findings, n = inspect_figures(read_json(p.document), p.dir, model)
+    p.assist.write_text(report(asked, findings, n, model.name), encoding="utf-8")
+    print(f"[assist] {len(findings)} of {n} figure image(s) may be cut -> {p.assist}")
+
+
+def _load_model(name: str):
+    from pdf2epub.assist import LocalModel
+
+    print(f"[assist] loading {name}")
+    return LocalModel(name)
+
+
 def stage_build(p: Paths) -> None:
     from pdf2epub.epub import build
 
@@ -114,6 +148,14 @@ def _filler_option(ap: argparse.ArgumentParser) -> None:
                     help="leave out pages with no text and only a recurring picture (a publisher's logo)")
 
 
+def _assist_options(ap: argparse.ArgumentParser, help_text: str | None = None) -> None:
+    from pdf2epub.assist import DEFAULT_MODEL
+
+    if help_text:
+        ap.add_argument("--assist", action="store_true", help=help_text)
+    ap.add_argument("--model", default=DEFAULT_MODEL, help=f"MLX model for --assist (default: {DEFAULT_MODEL})")
+
+
 def _paths(args: argparse.Namespace) -> Paths:
     if not args.pdf.is_file():
         sys.exit(f"error: {args.pdf} not found")
@@ -126,6 +168,7 @@ def main() -> None:
     ap.add_argument("--from", dest="start", choices=STAGES, default="analyze", help="start at this stage")
     ap.add_argument("--no-validate", action="store_true", help="skip the validation stage")
     _filler_option(ap)
+    _assist_options(ap, "also let a local model decide the pending review cases and check the figures (uv sync --extra local)")
     args = ap.parse_args()
     p = _paths(args)
     from pdf2epub.analyze import ScannedPdfError
@@ -137,9 +180,16 @@ def main() -> None:
             stage_analyze(p, force=args.reanalyze)
         if "extract" in stages:
             stage_extract(p, args.drop_filler_pages)
+        model, asked = (_load_model(args.model), []) if args.assist else (None, [])
+        if model and "review" in stages:
+            asked = stage_decide(p, model)
+            if any(a["answer"] for a in asked):
+                stage_extract(p, args.drop_filler_pages)  # apply the new decisions
         todo = stage_review(p) if "review" in stages else 0
         if "build" in stages:
             stage_build(p)
+        if model:
+            stage_inspect(p, model, asked)
         ok = stage_validate(p) if "validate" in stages and not args.no_validate else True
     except ScannedPdfError as e:
         sys.exit(f"error: {e}")
@@ -161,6 +211,20 @@ def _single(stage: str) -> None:
         stage_extract(p, args.drop_filler_pages)
     else:
         globals()[f"stage_{stage}"](p)
+
+
+def assist_main() -> None:
+    ap = _parser("Local model: decide the pending review cases and check the figures.")
+    _assist_options(ap)
+    args = ap.parse_args()
+    p = _paths(args)
+    if not p.review_json.exists():
+        sys.exit(f"error: {p.review_json} not found: run pdf2epub first")
+    model = _load_model(args.model)
+    asked = stage_decide(p, model)
+    stage_inspect(p, model, asked)
+    if any(a["answer"] for a in asked):
+        print(f"note: re-run `pdf2epub {p.pdf} --from extract` to apply the decisions")
 
 
 def analyze_main() -> None:
