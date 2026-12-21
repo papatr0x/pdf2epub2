@@ -24,6 +24,7 @@ from pdf2epub.model import Run, add_run, copy_runs, plain
 from pdf2epub.textline import Char, Row, build_runs, document_rows, page_rows
 from pdf2epub.vector import figure_regions, is_label, page_art
 
+BIG_OPERATORS = "∑∏∫∮⋃⋂⨁⨂√"
 PROSE_WORD = re.compile(r"(?<!\S)[a-z]{4,}[,.;:]?(?!\S)")
 BOX_LABEL = re.compile(r"\s*(Exercise|Problem|Example|Theorem|Lemma|Proposition|Corollary|Definition|Remark|Note)\s+\d+(\.\d+)*\b", re.I)
 INDEX_LOCATOR_END = re.compile(r"(\d|\b[ivxlc]+)\s*$")  # an index line ending with its page numbers
@@ -232,9 +233,11 @@ def has_ink(page: pymupdf.Page, clip: pymupdf.Rect, hide: list[pymupdf.Rect]) ->
     return min(pix.samples) < 200
 
 
-def vector_snippet(doc: pymupdf.Document, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect) -> str:
+def vector_snippet(doc: pymupdf.Document, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect,
+                   drop: list[pymupdf.Rect] = ()) -> str:
     """The region `view` of a page as SVG, glyphs drawn as paths: everything outside
-    `keep` is removed first, so the file holds only what the region shows."""
+    `keep` is removed first, so the file holds only what the region shows; so are the
+    glyphs at the points of `drop` (the lines around a formula set close to it)."""
     tmp = pymupdf.open()
     tmp.insert_pdf(doc, from_page=pno, to_page=pno)
     page = tmp[0]
@@ -244,6 +247,8 @@ def vector_snippet(doc: pymupdf.Document, pno: int, keep: pymupdf.Rect, view: py
                 pymupdf.Rect(full.x0, keep.y0, keep.x0, keep.y1), pymupdf.Rect(keep.x1, keep.y0, full.x1, keep.y1)):
         if not out.is_empty:
             page.add_redact_annot(out)
+    for r in drop:
+        page.add_redact_annot(r)
     page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE,
                           graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED, text=pymupdf.PDF_REDACT_TEXT_REMOVE)
     page.set_cropbox(view & full)
@@ -555,6 +560,7 @@ class Extractor:
             "cover": cover_src,
             "sections": [s.__dict__ for s in sections],
             "stats": dict(self.stats),
+            "math_fonts": sorted(self.raw_math),  # their glyphs are drawn: validation counts them so
         }
         if front:
             doc["front"] = front
@@ -593,6 +599,8 @@ class Extractor:
         for r in rows:
             if self.raw_math and any(self._unmapped(c) for c in r.chars):
                 r.runs = self._math_runs(page, pno, r)  # formulas whose text the PDF scrambles
+            elif "\ufffd" in r.text:
+                r.runs = self._glyph_runs(page, pno, r)
         rows = self._split_side_captions(page, rows)
         figures, consumed = self._figures(pno, page, rows)
         rows = [r for k, r in enumerate(rows) if k not in consumed]
@@ -629,10 +637,18 @@ class Extractor:
             for r in rows:  # entries with a hanging indent, as in a bibliography in small type
                 if kinds[id(r)] == "body":
                     kinds[id(r)] = "small"
-        for blk in self._display_blocks(pno, page, rows, kinds, left, right, box_of):
+        displays = self._display_blocks(pno, page, rows, kinds, left, right, box_of)
+        for k, (bl, br) in margins.items():  # a box's own displays ("Problem 3.3" sets equation (12))
+            inside = [r for r in rows if box_of.get(id(r)) == k]
+            displays += self._display_blocks(pno, page, inside, kinds, bl, br, {}, f"b{k}")
+        for blk in displays:
             items.append((blk.y0, blk.kind, blk))
             for r in blk.rows:
                 kinds[id(r)] = None
+        for r in self._math_lines(page, pno, rows, kinds):
+            kinds[id(r)] = None  # the pieces of a line of math: in its image
+        for r in self._stacked_scripts(page, pno, rows, kinds):
+            kinds[id(r)] = None  # limits set over and under a line's operator: in its math image
         for r in rows:
             if kinds[id(r)] is not None:
                 items.append((r.y0, kinds[id(r)], r))
@@ -915,7 +931,7 @@ class Extractor:
     _on_signature = _on_eq
 
     def _display_blocks(self, pno: int, page: pymupdf.Page, rows: list[Row], kinds: dict,
-                        left: float, right: float, box_of: dict) -> list["Display"]:
+                        left: float, right: float, box_of: dict, tag: str = "") -> list["Display"]:
         """Display equations and flush-right blocks (signatures): body-size rows set well
         inside the text block, grouped while they touch vertically."""
         indent, pitch = self.p["para_indent"], self.p["line_pitch"]
@@ -934,7 +950,16 @@ class Extractor:
                          or (id(above) in held and abs(r.x0 - above.x0) < 1))  # the item's next lines
             if r.y0 - above.y1 < 0.6 * pitch and continues:
                 held.add(id(r))
-        seeds = [r for r in free if kinds[id(r)] == "body" and r.x0 > left + 2 * indent and id(r) not in held]
+        def mathy(r: Row) -> bool:  # set in math fonts, or holding glyphs the PDF does not decode
+            return any(c.c == "\ufffd" or MATH_FONT.search(c.font) or c.font in self.raw_math for c in r.chars)
+
+        def all_math(r: Row) -> bool:
+            marks = [c for c in r.chars if not c.c.isspace()]
+            return len(marks) >= 2 and all(c.c == "\ufffd" or MATH_FONT.search(c.font) or c.font in self.raw_math
+                                           or not c.c.isalpha() for c in marks) \
+                and any(MATH_FONT.search(c.font) or c.font in self.raw_math for c in marks)
+        seeds = [r for r in free if kinds[id(r)] == "body" and id(r) not in held
+                 and (r.x0 > left + 2 * indent or (r.x0 > left + 0.5 * indent and all_math(r)))]
         strokes = [pymupdf.Rect(d["rect"]) + (0, -0.5, 0, 0.5) for d in page.get_drawings()
                    if d["rect"].height <= 1.5 and d["rect"].width < 0.9 * (right - left)]
         groups: list[list[Row]] = []
@@ -953,9 +978,15 @@ class Extractor:
                     if st.intersects(region + (0, -0.4 * pitch, 0, 0.4 * pitch)) \
                             and st.x0 >= region.x0 - 2 * indent and st.x1 <= region.x1 + 2 * indent:
                         region |= st
+                math_group = any(mathy(r) for r in g)
                 for r in free:
-                    if id(r) not in taken and (r.x0 > left + 2 * indent or r.x1 < right - 2 * indent
-                                               or not PROSE_WORD.search(r.text)) \
+                    words = len(PROSE_WORD.findall(r.text))
+                    prose = (r.x0 <= left + 2 * indent and words >= 3) or (math_group and (
+                        words >= 2 or (not mathy(r) and len(re.findall(r"[^\W\d_]{4,}", r.text)) >= 2)))
+                    if id(r) not in taken and not prose \
+                            and (r.x0 > left + 2 * indent or r.x1 < right - 2 * indent
+                                 or not PROSE_WORD.search(r.text)
+                                 or (mathy(r) and len(PROSE_WORD.findall(r.text)) < 2)) \
                             and pymupdf.Rect(r.bbox).intersects(
                                 region + (-2 * indent, -0.3 * pitch, 2 * indent, 0.3 * pitch)):
                         g.append(r)
@@ -965,7 +996,9 @@ class Extractor:
         for k, g in enumerate(groups):
             members = {id(r) for r in g}
             top, bottom = min(r.y0 for r in g), max(r.y1 for r in g)
+            x0, x1 = min(r.x0 for r in g), max(r.x1 for r in g)
             if any(id(r) not in members and min(r.y1, bottom) - max(r.y0, top) > 0.4 * (r.y1 - r.y0)
+                   and r.x0 < x1 + 2 * indent and r.x1 > x0 - 2 * indent
                    for r in rows):
                 continue  # shares its line with running text: inline math, not a display
             text = " ".join(r.text.strip() for r in g)
@@ -1003,7 +1036,16 @@ class Extractor:
                 out.append(Display(g[0].y0, "eq", g, block))
                 continue
             region = (region + (-3, -3, 3, 3)) & unrotated_rect(page)
-            path = self._formula(page, pno, region, region, f"p{pno:03d}-eq{k}")
+            for r in rows:  # the padding stops short of the text lines above and below
+                if id(r) in members or r.x1 < region.x0 or r.x0 > region.x1:
+                    continue
+                mid = (r.y0 + r.y1) / 2
+                if mid < top:  # down to its descenders (a tall integral may reach into its box)
+                    base = max((c.base for c in r.chars if c.base), default=r.y1)
+                    region.y0 = max(region.y0, min(r.y1, base + 0.22 * r.size) + 0.3)
+                elif mid > bottom:
+                    region.y1 = min(region.y1, r.y0 - 0.3)
+            path = self._formula(page, pno, region, region, f"p{pno:03d}-eq{tag}{k}")
             zoom = max(self.p["image_dpi"], 300) / 72
             alt = " ".join(text.replace("\ufffd", " ").split())
             img = {"src": f"images/{path.name}", "w": round(region.width * zoom), "h": round(region.height * zoom),
@@ -1788,6 +1830,33 @@ class Extractor:
             return False
         return bool(SYMBOL_FONT.search(c.font)) or not (c.c.isascii() and c.c.isalnum())  # "ˇ" is β
 
+    def _glyph_runs(self, page: pymupdf.Page, pno: int, r: Row) -> list[Run]:
+        """The row's runs, with each token holding a glyph the PDF gives no character for
+        ("Θ(g(n))", "Σ", "→" in Writing) shown as a small image of that token."""
+        chars, runs, k = r.chars, [], 0
+        while k < len(chars):
+            j = k + 1  # a token ends at a space, or at a gap the PDF leaves without one
+            while j < len(chars) and chars[j].c.isspace() == chars[k].c.isspace() \
+                    and (chars[k].c.isspace() or chars[j].x0 - chars[j - 1].x1 < 0.2 * r.size):
+                j += 1
+            token = chars[k:j]
+            if any(c.c == "\ufffd" for c in token):
+                a, b = 0, len(token)  # the token's own punctuation after it stays text
+                while b > a + 1 and token[b - 1].c in ".,;:" and token[b - 2].c != "\ufffd":
+                    b -= 1
+                runs.append(self._math_image(page, pno, r, token[a:b], [r]))
+                for x in build_runs(token[b:]):
+                    add_run(runs, x["t"], x["s"])
+                if j < len(chars) and not chars[j].c.isspace():
+                    add_run(runs, " ", "")
+            else:
+                for x in build_runs(token):
+                    add_run(runs, x["t"], x["s"])
+                if j < len(chars) and not chars[j].c.isspace() and not token[-1].c.isspace():
+                    add_run(runs, " ", "")
+            k = j
+        return runs
+
     def _math_runs(self, page: pymupdf.Page, pno: int, r: Row) -> list[Run]:
         """The row's runs, with each stretch of scrambled math shown as a small image."""
         chars, runs, k = r.chars, [], 0
@@ -1821,19 +1890,181 @@ class Extractor:
             k = j
         return runs
 
-    def _formula(self, page: pymupdf.Page, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect, name: str) -> Path:
+    def _formula(self, page: pymupdf.Page, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect, name: str,
+                 drop: list[pymupdf.Rect] = ()) -> Path:
         """A formula as set: vector glyphs (SVG) drawn later in the text's own colour, so
         it reads on any background; a picture where the page is turned."""
         if page.rotation == 0:
             path = self.img_dir / f"{name}.svg"
             m = self.p["body_size"]  # room for big glyphs (radicals, sums) whose boxes reach out
-            path.write_text(vector_snippet(self.doc, pno, (keep | view) + (-m, -m, m, m), view))
+            path.write_text(vector_snippet(self.doc, pno, (keep | view) + (-m, -m, m, m), view, drop))
             return path
         path = self.img_dir / f"{name}.png"
         render_unrotated(page, view, max(self.p["image_dpi"], 300) / 72, 0).save(path)
         return path
 
-    def _math_image(self, page: pymupdf.Page, pno: int, r: Row, chars: list[Char]) -> Run:
+    def _math_lines(self, page: pymupdf.Page, pno: int, rows: list[Row], kinds: dict) -> list[Row]:
+        """A line that is all math, with glyphs the PDF does not decode ("(c) Σ_{j=1}^{k-1}
+        v_j < x ≤ Σ_{j=1}^k v_j", an exercise of Writing p273), which the PDF hands over
+        as several rows: its limits, scripts and big delimiters. They make one image on
+        the line; a list item's mark stays text. Returns the rows taken in."""
+        def content(r: Row) -> int:
+            """Where the math starts: after an item's mark and the plain words before it
+            ("3. (Summation.) Set sum ← Σ…")."""
+            k, chars, first, words = 0, r.chars, True, 0
+            while k < len(chars) and words <= 3:
+                while k < len(chars) and chars[k].c.isspace():
+                    k += 1
+                e = k
+                while e < len(chars) and not chars[e].c.isspace():
+                    e += 1
+                word = chars[k:e]
+                plain_word = sum(c.c.isalpha() for c in word) >= 2 and not any(
+                    c.c == "\ufffd" or MATH_FONT.search(c.font) or c.font in self.raw_math
+                    or not (c.c.isalnum() or c.c in "().,:;") for c in word)
+                mark = first and (is_item(r) or re.fullmatch(r"\(?\w{1,3}[.)]", "".join(c.c for c in word)))
+                if not (plain_word or mark):
+                    return k
+                k, first, words = e, False, words + (not mark)
+            return len(chars)  # running text, not a line of math
+        if not any("\ufffd" in r.text for r in rows):
+            return []
+        def piece(s_: Row) -> bool:
+            return s_.horizontal and kinds.get(id(s_)) in ("body", "small") and not is_item(s_) \
+                and not PROSE_WORD.search(s_.text) and s_.size <= 1.05 * self.p["body_size"]
+        lines = [r for r in rows if r.horizontal and kinds.get(id(r)) in ("body", "item", "small")
+                 and r.size >= 0.9 * self.p["body_size"] and content(r) < len(r.chars)
+                 and sum(c.c.isalnum() for c in r.chars[content(r):]) >= 2
+                 and not PROSE_WORD.search("".join(c.c for c in r.chars[content(r):]))]
+        bars = [pymupdf.Rect(d["rect"]) for d in page.get_drawings()
+                if d["rect"].height <= 1.2 and 2 < d["rect"].width < 120]
+        hosts = lines
+        def start(h: Row) -> float:  # a big delimiter may open the line a little to the left
+            k = content(h)
+            return max(h.chars[k - 1].x1 if k else h.x0 - h.size, h.chars[k].x0 - h.size)
+        owner: dict[int, Row] = {}
+        for s_ in rows:
+            if s_ in hosts or not piece(s_):
+                continue
+            mid = (s_.y0 + s_.y1) / 2
+            for b in bars:  # a numerator or denominator goes with the line of its bar
+                if b.x0 < s_.x1 and b.x1 > s_.x0 and (0 <= s_.y0 - b.y1 < 0.8 * s_.size
+                                                       or 0 <= b.y0 - s_.y1 < 0.8 * s_.size):
+                    mid = b.y0
+                    break
+            near = [(abs(mid - (h.y0 + h.y1) / 2), h) for h in hosts
+                    if h.y0 - 0.6 * h.size < mid < h.y1 + 0.6 * h.size
+                    and s_.x0 >= start(h) and s_.x0 < h.x1 + 6 * h.size]
+            if near:
+                owner[id(s_)] = min(near, key=lambda t: t[0])[1]
+        taken: list[Row] = []
+        for h in hosts:
+            pieces = [s_ for s_ in rows if owner.get(id(s_)) is h]
+            if "\ufffd" not in h.text and not any("\ufffd" in s_.text for s_ in pieces):
+                continue  # decoded math: text says it
+            k = content(h)
+            body = [c for c in h.chars[k:]] + [c for s_ in pieces for c in s_.chars if not c.c.isspace()]
+            runs: list[Run] = []
+            for x in build_runs(h.chars[:k]):
+                add_run(runs, x["t"], x["s"])
+            runs.append(self._math_image(page, pno, h, body, rows))
+            h.runs = runs
+            taken += pieces
+        return taken
+
+    def _stacked_scripts(self, page: pymupdf.Page, pno: int, rows: list[Row], kinds: dict) -> list[Row]:
+        """Limits stacked over and under a line's big operator ("Σ" with "n" above and
+        "i=1" below, Writing p135) come out as rows of their own, scattered into the
+        text. Where a line has such small rows right above or below it, the math around
+        them, with them, becomes one inline image on that line (text cannot say a sum
+        with its limits). Returns the rows taken in."""
+        taken: list[Row] = []
+        hosts = [r for r in rows if r.horizontal and kinds.get(id(r)) in ("body", "item")
+                 and len(r.text.strip()) > 3]
+        def gap(s: Row, h: Row) -> float | None:  # how far a small row sits over or under a line
+            if not (s is not h and s.horizontal and kinds.get(id(s)) in ("small", "body")
+                    and s.size < 0.85 * h.size and len(s.text.strip()) <= 8 and not PROSE_WORD.search(s.text)
+                    and s.x0 >= h.x0 - 2 and s.x1 <= h.x1 + 2):
+                return None
+            for d in (h.y0 - s.y1, s.y0 - h.y1):
+                if -0.35 * h.size <= d < 0.25 * h.size:
+                    return abs(d + 0.35 * h.size)
+            return None
+        bars = [pymupdf.Rect(d["rect"]) for d in page.get_drawings()
+                if d["rect"].height <= 1.2 and 2 < d["rect"].width < 120]
+        def anchored(s_: Row, h: Row) -> bool:
+            """Over or under a big operator of the line, or a fraction bar set in it."""
+            ops = any(c.x1 > s_.x0 - 1 and c.x0 < s_.x1 + 1 and (c.c in BIG_OPERATORS or c.c == "\ufffd"
+                                                                  or (MATH_FONT.search(c.font) and "EX" in c.font.upper()))
+                      for c in h.chars)
+            bar = any(h.y0 < b.y0 < h.y1 and b.x1 > s_.x0 and b.x0 < s_.x1 for b in bars)
+            return ops or bar
+        best: dict[int, Row] = {}
+        for s_ in rows:
+            found = [(g, h) for h in hosts if (g := gap(s_, h)) is not None and anchored(s_, h)]
+            if found:
+                best[id(s_)] = min(found, key=lambda t: t[0])[1]
+        for h in hosts:
+            near = [s_ for s_ in rows if best.get(id(s_)) is h]
+            if not near:
+                continue
+            chars = h.chars
+            def prose(k: int) -> bool:  # a plain word of two letters or more: text, not math
+                a = k
+                while a > 0 and chars[a - 1].c.isalpha():
+                    a -= 1
+                b = k
+                while b + 1 < len(chars) and chars[b + 1].c.isalpha():
+                    b += 1
+                word = chars[a:b + 1]
+                return len(word) >= 2 and all(c.c.isalpha() and c.style in ("", "b") for c in word) \
+                    and not any(MATH_FONT.search(c.font) or c.font in self.raw_math for c in word)
+            spans = []
+            for sat in near:
+                inside = [k for k, c in enumerate(chars) if c.x1 > sat.x0 - 1 and c.x0 < sat.x1 + 1]
+                if not inside:
+                    continue
+                a, b = min(inside), max(inside)
+                while a > 0 and not prose(a - 1) and not (chars[a - 1].c == " " and a > 1 and prose(a - 2)):
+                    a -= 1
+                while b + 1 < len(chars) and not prose(b + 1) \
+                        and not (chars[b + 1].c == " " and b + 2 < len(chars) and prose(b + 2)):
+                    b += 1
+                spans.append([a, b, [sat]])
+            if not spans:
+                continue
+            spans.sort(key=lambda sp: (sp[0], sp[1]))
+            merged = [spans[0]]
+            for sp in spans[1:]:
+                if sp[0] <= merged[-1][1] + 1:
+                    merged[-1][1] = max(merged[-1][1], sp[1])
+                    merged[-1][2] += sp[2]
+                else:
+                    merged.append(sp)
+            if is_item(h):  # the item's mark stays text
+                lead = len(h.text) - len(h.text.lstrip())
+                mark = next((k for k in range(lead, len(chars)) if chars[k].c == " "), 0)
+                for sp in merged:
+                    sp[0] = max(sp[0], mark + 1)
+            runs: list[Run] = []
+            at = 0
+            for a, b, sats in merged:
+                while a <= b and chars[a].c == " ":
+                    a += 1
+                for x in build_runs(chars[at:a]):
+                    add_run(runs, x["t"], x["s"])
+                body = chars[a:b + 1] + [c for s_ in sats for c in s_.chars if not c.c.isspace()]
+                runs.append(self._math_image(page, pno, h, body))
+                at = b + 1
+            for x in build_runs(chars[at:]):
+                add_run(runs, x["t"], x["s"])
+            h.runs = runs
+            for _, _, sats in merged:
+                taken += sats
+        return taken
+
+    def _math_image(self, page: pymupdf.Page, pno: int, r: Row, chars: list[Char],
+                    others: list[Row] = ()) -> Run:
         def ink(c: Char) -> pymupdf.Rect:  # the font's full height reaches into the lines around
             if not c.base or SYMBOL_FONT.search(c.font) and "EX" in c.font.upper():
                 return pymupdf.Rect(c.x0, c.y0, c.x1, c.y1)  # big delimiters and radicals
@@ -1847,7 +2078,12 @@ class Extractor:
         keep = pymupdf.Rect(marks[0].x0, marks[0].y0, marks[0].x1, marks[0].y1)
         for c in marks[1:]:
             keep |= pymupdf.Rect(c.x0, c.y0, c.x1, c.y1)
-        path = self._formula(page, pno, keep | box, box, f"p{pno:03d}-m{self.math_images}")
+        mine = {id(c) for c in chars}
+        drop = [pymupdf.Rect(m_.x0 + 0.3 * (m_.x1 - m_.x0), m_.base - 0.3 * m_.size, m_.x1 - 0.3 * (m_.x1 - m_.x0), m_.base - 0.2 * m_.size)
+                for o in others for m_ in o.chars
+                if id(m_) not in mine and m_.base and not m_.c.isspace()
+                and box.intersects(pymupdf.Rect(m_.x0, m_.y0, m_.x1, m_.y1))]
+        path = self._formula(page, pno, keep | box, box, f"p{pno:03d}-m{self.math_images}", drop)
         self.math_images += 1
         self.stats["math_images"] += 1
         em = self.p["body_size"]
@@ -1927,7 +2163,8 @@ class Extractor:
         path = self.img_dir / f"p{pno:03d}-turned.png"
         pix.save(path)
         self.stats["turned_tables"] += 1
-        return [Figure(region.y0, [{"src": f"images/{path.name}", "w": pix.width, "h": pix.height}],
+        return [Figure(region.y0, [{"src": f"images/{path.name}", "w": pix.width, "h": pix.height,
+                                    "page": pno, "box": [round(v, 1) for v in region]}],
                        caption, y1=region.y1)]
 
     def _turned_table(self, pno: int, page: pymupdf.Page, region: pymupdf.Rect) -> dict | None:
@@ -2085,7 +2322,8 @@ class Extractor:
                 hide = furniture_in(self.furniture, region)
                 pix = render_without(page, region, zoom, rotate, hide)
             pix.save(path)
-            figures.append(Figure(region.y0, [{"src": f"images/{path.name}", "w": pix.width, "h": pix.height}],
+            figures.append(Figure(region.y0, [{"src": f"images/{path.name}", "w": pix.width, "h": pix.height,
+                                               "page": pno, "box": [round(v, 1) for v in region]}],
                                   caption, y1=region.y1))
         return figures
 

@@ -233,8 +233,25 @@ def layout_checks(doc: dict) -> list[str]:
     return msgs
 
 
-def coverage(pdf_path: Path, params: dict, epub_path: Path) -> tuple[list[str], float]:
-    """Compare PDF words (inner words of each text row) with the EPUB text."""
+def figure_boxes(doc: dict) -> dict[int, list[pymupdf.Rect]]:
+    """Page -> the regions shown as figure images: their text is in the picture."""
+    out: dict[int, list[pymupdf.Rect]] = {}
+    for s in doc.get("sections", []):
+        for b in s["blocks"]:
+            for im in b.get("images", []) if b["t"] == "fig" else []:
+                if "box" in im:
+                    out.setdefault(im["page"], []).append(pymupdf.Rect(im["box"]))
+    return out
+
+
+def coverage(pdf_path: Path, params: dict, epub_path: Path,
+             shown: dict[int, list[pymupdf.Rect]] | None = None,
+             math_fonts: list[str] = ()) -> tuple[list[str], float]:
+    """Compare PDF words (inner words of each text row) with the EPUB text. Rows inside
+    a region ``shown`` as a figure image are left out: the picture holds them; so are
+    words with a glyph of ``math_fonts`` or one the PDF gives no character for, which
+    the EPUB draws as formula images."""
+    shown, math_fonts = shown or {}, set(math_fonts)
     skip = set(params.get("skip_pages", []))
     skip |= {int(p) for p, role in params.get("front_matter", {}).items()
              if role in ("halftitle", "blank", "contents")}  # dropped on purpose
@@ -248,7 +265,10 @@ def coverage(pdf_path: Path, params: dict, epub_path: Path) -> tuple[list[str], 
         height = page.mediabox.height
         figures = figure_regions(page, rows, params.get("vector_min_segments", 3)) \
             if i in params["vector_figure_pages"] else []
+        boxes = shown.get(i, [])
         for r in rows:
+            if any(pymupdf.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2) in b for b in boxes):
+                continue  # inside a figure image
             # boilerplate styles only count as boilerplate in the margins, so that a body
             # style wrongly flagged by `analyze` shows up here as missing text
             if any(is_label(r, f, params["body_size"]) for f in figures):
@@ -260,7 +280,17 @@ def coverage(pdf_path: Path, params: dict, epub_path: Path) -> tuple[list[str], 
                 continue
             if in_band(r, height) and any(x.match(" ".join(r.text.split())) for x in boiler):
                 continue  # running heads and publisher footers are dropped on purpose
-            tokens = r.text.split()[1:-1]  # first/last may be hyphenation fragments
+            tokens, cur, drawn = [], "", False  # (word, drawn as a formula image)
+            for c in r.chars + [None]:
+                if c is None or c.c.isspace():
+                    if cur:
+                        tokens.append((cur, drawn))
+                    cur, drawn = "", False
+                else:
+                    cur += c.c
+                    drawn = drawn or c.c == "\ufffd" or (c.font in math_fonts and (  # as extract's _unmapped
+                        bool(re.search(r"SY|EX", c.font, re.I)) or not (c.c.isascii() and c.c.isalnum())))
+            tokens = [t for t, d in tokens[1:-1] if not d]  # first/last may be hyphenation fragments
             src.update(w.lower() for t in tokens for w in WORD.findall(t))
     dst = Counter(w.lower() for w in WORD.findall(epub_text(epub_path)))
     missing = src - dst
@@ -276,7 +306,7 @@ def coverage(pdf_path: Path, params: dict, epub_path: Path) -> tuple[list[str], 
 def validate(doc: dict, epub_path: Path, pdf_path: Path, params: dict) -> tuple[bool, str]:
     ok, check = run_epubcheck(epub_path)
     report = ["# Validation", "", "## epubcheck", "", "```", check, "```", "", "## Content", ""]
-    covered, percent = coverage(pdf_path, params, epub_path)
+    covered, percent = coverage(pdf_path, params, epub_path, figure_boxes(doc), doc.get("math_fonts", []))
     report += [f"- {m}" for m in content_checks(doc, epub_path) + covered]
     if percent < MIN_COVERAGE:
         report += ["", f"FAILED: word coverage {percent:.2f}% is below {MIN_COVERAGE}%."]

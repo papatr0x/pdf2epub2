@@ -81,3 +81,28 @@ class KeptLineBreaks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Coverage(unittest.TestCase):
+    """Words the EPUB shows as pictures are not missing text."""
+
+    def setUp(self):
+        import pymupdf
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=600)
+        page.insert_text((50, 100), "plain words here run along the line", fontname="tiro", fontsize=10)
+        page.insert_text((60, 300), "inside the figure screenshot table names", fontname="tiro", fontsize=10)
+        self.pdf = Path(tempfile.mkdtemp()) / "c.pdf"
+        doc.save(self.pdf)
+        self.params = {"body_size": 10, "header_ymax": 0, "vector_figure_pages": []}
+        self.book = epub(body="<p>plain words here run along the line</p>")
+
+    def test_text_inside_a_figure_image_is_not_missing(self):
+        # Experimentation p190: tool output shown in Fig. 13.3 counted as 24 lost words
+        from pdf2epub.validate import coverage, figure_boxes
+        _, before = coverage(self.pdf, self.params, self.book)
+        self.assertLess(before, 100)
+        fig = {"sections": [{"blocks": [{"t": "fig", "images": [
+            {"src": "images/p000-map.png", "page": 0, "box": [40, 280, 360, 320]}]}]}]}
+        _, after = coverage(self.pdf, self.params, self.book, figure_boxes(fig))
+        self.assertEqual(after, 100)

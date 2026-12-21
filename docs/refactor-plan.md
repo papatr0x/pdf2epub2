@@ -182,4 +182,32 @@ Vertical slices: each phase ends with something that runs end to end and is meas
   compounds with the same head ("meta-analysis" -> "meta-|analysts").
   Minor, open: formulas flattened to text where the PDF has no math fonts (Writing
   p135, p273); Experimentation's coverage gap (99.80%, as in the baseline) is column names of data tables and code ("atmdef", "pevent").
+- After F5, formulas: text where text can say them, an image where it cannot.
+  Display equations inside boxes (Tao's Problem and Exercise boxes) went through
+  no equation detection and came out flattened ("1 a + 1c = b + 1 1 (12)"); each box
+  is now searched with its own margins. A fraction stacked inside a line of text,
+  in small type over a short bar, becomes "1/2" on the line, with parentheses
+  around a compound part ("(n(n+1)+1)/2"); math the PDF scrambles is left to the
+  formula images. An italic parenthesis before an exponent gets the italic
+  correction ("(n − 2)²"). Tao's suspicious breaks 4 -> 1, Writing's 15 -> 11.
+  "(square)?)" on Tao p34 is the printed book's own typo.
+  pdf2epub-compare now clears a book's output before converting it, so a failed
+  run cannot leave the previous result to be compared.
+- Formulas the PDF breaks apart. Lines set wholly in math type at the paragraph
+  indent ("S_d = 27.358", Experimentation) seed a display too, and a display grows
+  over math rows with at most one prose word, never over a line of prose. A line of
+  math with glyphs the PDF does not decode becomes one inline image with its limits,
+  scripts and big delimiters (Writing's exercise list "(c) Σ v_j < x ≤ Σ v_j"); the
+  item mark and a few leading words stay text. Any other token holding such a glyph
+  ("Θ(g(n))") is drawn as a small image: no "�" is left in any book's text. Equation
+  crops stop at the line above's descenders and leave out other lines' glyphs.
+  Suspicious breaks: Tao 0, Experimentation 0, Writing 2 (one "bad example"
+  paragraph on p135 whose two sums the PDF interleaves across rows).
+- Word coverage leaves out text shown inside figure images (their crop is recorded
+  with the image) and words drawn as formula images: Experimentation's 109 "missing"
+  words were Fig. 13.3's tool output and scrambled math; 1 is left.
+- Doubtful hyphens with the page in view: asked again with a picture of the lines
+  around the break when the words alone leave the case open. Measured on 32 cases
+  it settled none of those (sub-groups, break-down stay "keep") and alone answered
+  fewer than the words; it is kept only as that second ask.
 

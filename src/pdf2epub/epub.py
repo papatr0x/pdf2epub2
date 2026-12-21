@@ -249,8 +249,10 @@ def runs_html(runs: list[Run], sec_id: str = "") -> str:
         t = escape(t, quote=False)
         s = r["s"]
         nxt = runs[k + 1] if k + 1 < len(runs) else None
-        if s == "i" and nxt is not None and nxt["s"] != "i" and MATH_VAR_END.search(r["t"]) \
-                and len(r["t"].strip()) <= 3:
+        if s == "i" and nxt is not None and ((nxt["s"] != "i" and MATH_VAR_END.search(r["t"])
+                                              and len(r["t"].strip()) <= 3)
+                                             or (nxt["s"] in ("sup", "sub") and r["t"][-1:] in ")]}")):
+            # an italic parenthesis leans into the exponent after it: "(n − 2)²"
             out.append(f'<em class="ic">{t}</em>')  # italic correction before upright text
             continue
         if s == "pb":

@@ -130,12 +130,16 @@
           "check": "table"
         },
         {
+          "page": 43,
+          "check": "p30: fractions stacked inside the line ('1/1 + 1/2 + 1/3 + · · ·') read as text"
+        },
+        {
           "page": 55,
           "check": "quadratic formula as a display (radical, fraction)"
         },
         {
           "page": 56,
-          "check": "problem box with stacked fractions (known: fractions come out flattened)"
+          "check": "problem box with stacked fractions: equations (12) and (13) are equation images, not flattened text"
         },
         {
           "page": 62,
@@ -425,6 +429,10 @@
           "check": "display equation; figure; table"
         },
         {
+          "page": 148,
+          "check": "display fraction c_xy = S_xy/(n−1) after 'defined as:' on the line above: one equation image"
+        },
+        {
           "page": 149,
           "check": "Fig. 10.3 and 10.4 (box plot) as separate figures"
         },
@@ -578,6 +586,14 @@
           "check": "O(n²) after note 3 is an exponent, not a second ref to note 2"
         },
         {
+          "page": 140,
+          "check": "sums with limits in a line of math ('(p · (Σ A_i))', bad and good versions): one image per line, no limits left as paragraphs"
+        },
+        {
+          "page": 141,
+          "check": "glyphs the PDF does not decode (Σ, Θ, →) inside running text: drawn as images, no '�' in the text"
+        },
+        {
           "page": 159,
           "check": "O(log² n) inside note 2 is an exponent, not a ref"
         },
@@ -596,6 +612,10 @@
         {
           "page": 244,
           "check": "talk components list: 'Motivation.  Reviews...' items with indented turnovers"
+        },
+        {
+          "page": 275,
+          "check": "exercise list of formulas ((a)–(f)): each item keeps its mark as text, the formula with its limits and delimiters is one image"
         }
       ]
     }

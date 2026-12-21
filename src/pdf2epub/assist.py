@@ -22,13 +22,24 @@ from pathlib import Path
 DEFAULT_MODEL = "mlx-community/gemma-4-e4b-it-4bit"
 PUNCT = "()[],.;:!?‘’“”\"'"
 
-# Two independent questions; a line-end hyphen is decided only when they agree
-# (tested on 76 decided cases: 53 answered, all right; the rest stay for review).
+# A line-end hyphen the book cannot settle. The model picks the usual spelling, asked
+# in both orders; a join must also pass the two yes/no questions below, which say
+# "yes" to both spellings when both are in use. Tested on 111 decided cases from the
+# five books: 88 answered, all right. The pick alone answered 99, 5 of them wrong:
+# it joins compounds the book hyphenates ("codename", "countercyclical", "subproblem").
+CHOICE_PROMPT = """Which is the usual English spelling: (A) "{a}" or (B) "{b}"? Answer A or B."""
+
 JOINED_PROMPT = """Is "{word}" a normal English word, spelled as one word without a hyphen? \
 It may be a name or a foreign word. Answer yes or no."""
 
 HYPHENED_PROMPT = """Is "{word}" a normal English spelling, written with a hyphen? \
 Answer yes or no."""
+
+# The same pick, with the lines of the page around the break in view (how the book
+# sets the word, its neighbours).
+PAGE_CHOICE_PROMPT = """This image shows a few lines of a book page. At the end of one line \
+the word "{head}-" is broken with a hyphen and goes on at the start of the next line as \
+"{tail}". Is the word meant to be written (A) "{a}" or (B) "{b}"? Answer A or B."""
 
 HEADING_PROMPT = """This heading of the book "{book}" was printed in small capitals, \
 so it was extracted all lowercase:
@@ -70,21 +81,70 @@ class LocalModel:
 
 # --- review cases -> overrides.json --------------------------------------------------
 
-def hyphen_answer(model: LocalModel, case: dict) -> str | None:
-    """'join', 'keep', or None when the two answers do not agree."""
+def hyphen_answer(model: LocalModel, case: dict, image: str | None = None) -> str | None:
+    """'join', 'keep', or None when the model is not sure. Asked on the words alone
+    first; only when that is not sure, and there is ``image`` (the lines around the
+    break, see ``break_image``), again with the page in view. On 32 cases of the five
+    books the picture settled none the words left open, and answered fewer (24 against
+    30, none wrong): a line-end hyphen looks the same whether the book means it or not."""
     head, tail = _split_word(case)
-    joined = _yes_no(model.ask(JOINED_PROMPT.format(word=head + tail), max_tokens=3))
-    hyphened = _yes_no(model.ask(HYPHENED_PROMPT.format(word=f"{head}-{tail}"), max_tokens=3))
-    if joined is not None and hyphened is not None and joined != hyphened:
-        return "join" if joined else "keep"
+    joined, hyphened = head + tail, f"{head}-{tail}"
+    first, second = _pick(model, joined, hyphened), _pick(model, hyphened, joined)
+    if (first is None or first != second) and image:
+        first, second = (_pick(model, joined, hyphened, image, head, tail),
+                         _pick(model, hyphened, joined, image, head, tail))
+    if first is None or first != second:
+        return None
+    if first == hyphened:
+        return "keep"
+    yes_joined = _yes_no(model.ask(JOINED_PROMPT.format(word=joined), max_tokens=3))
+    yes_hyphened = _yes_no(model.ask(HYPHENED_PROMPT.format(word=hyphened), max_tokens=3))
+    return "join" if yes_joined and yes_hyphened is False else None
+
+
+def _pick(model: LocalModel, a: str, b: str, image: str | None = None, head: str = "", tail: str = "") -> str | None:
+    """The spelling the model picks ("The usual English spelling is **(B)**")."""
+    if image:
+        reply = model.ask(PAGE_CHOICE_PROMPT.format(a=a, b=b, head=head, tail=tail), [image], max_tokens=12)
+    else:
+        reply = model.ask(CHOICE_PROMPT.format(a=a, b=b), max_tokens=12)
+    letter = re.search(r"(?<![A-Za-z])([AB])(?![A-Za-z])", reply)
+    return (a if letter.group(1) == "A" else b) if letter else None
+
+
+def break_image(pdf: Path, case: dict, path: Path) -> str | None:
+    """A picture of the lines around a line-end hyphen: the line that ends with it,
+    the one it goes on in, and one more line above and below. None when the break is
+    not found on its page."""
+    import pymupdf
+
+    head, tail = _split_word(case)
+    last = head.split("-")[-1].lower()
+    with pymupdf.open(pdf) as doc:
+        if not isinstance(case.get("page"), int) or not 0 <= case["page"] < len(doc):
+            return None
+        page = doc[case["page"]]
+        words = page.get_text("words")
+        for w in words:
+            if not (w[4].endswith(("-", "\xad")) and w[4].rstrip("-\xad").lower().endswith(last)):
+                continue
+            nxt = [v for v in words if v[1] > w[1] + 0.5 * (w[3] - w[1]) and v[4].lower().startswith(tail.lower())]
+            if not nxt:
+                continue
+            n = min(nxt, key=lambda v: (v[1], v[0]))
+            h = w[3] - w[1]
+            band = [v for v in words if v[1] > w[1] - 1.6 * h and v[3] < n[3] + 1.6 * h]
+            clip = pymupdf.Rect(min(v[0] for v in band), w[1] - 1.5 * h, max(v[2] for v in band), n[3] + 1.5 * h)
+            page.get_pixmap(matrix=pymupdf.Matrix(2.5, 2.5), clip=clip & page.rect).save(path)
+            return str(path)
     return None
 
 
 def _split_word(case: dict) -> tuple[str, str]:
     """The two halves as printed (case kept), from the context '…state-of-the-|art…'."""
     before, _, after = case["context"].strip("…").partition("|")
-    head = re.search(r"[\w’']+-$", before)
-    tail = re.match(r"[\w’']+", after)
+    head = re.search(r"\w+(?:['’]\w+)*(?:-\w+(?:['’]\w+)*)*-$", before)  # "state-of-the-"
+    tail = re.match(r"\w+(?:['’]\w+)*", after)  # "prone" of "prone’"
     if head and tail:
         return head.group()[:-1], tail.group()
     a, _, b = case["key"].partition("-")
@@ -108,17 +168,23 @@ def heading_answer(model: LocalModel, case: dict, book: str) -> str:
     return text[:first] + text[first:first + 1].upper() + text[first + 1:]
 
 
-def decide(cases: list[dict], overrides: dict, book: str, model: LocalModel) -> list[dict]:
+def decide(cases: list[dict], overrides: dict, book: str, model: LocalModel,
+           pdf: Path | None = None, scratch: Path | None = None) -> list[dict]:
     """Add to ``overrides`` (in place) the model's answers to the cases it does not
     settle yet. Returns one record per case asked, with ``answer`` None when the
-    model was not sure (the case stays pending)."""
+    model was not sure (the case stays pending). With ``pdf``, a hyphen is asked with
+    a picture of its lines on the page (written into ``scratch``)."""
     hyph = overrides.setdefault("hyphenation", {})
     heads = overrides.setdefault("heading_case", {})
     decided = {k.lower() for k in hyph}
     asked = []
     for c in cases:
         if c["type"] == "hyphen" and c["key"] not in decided:
-            ans = hyphen_answer(model, c)
+            image = None
+            if pdf is not None and scratch is not None:
+                scratch.mkdir(parents=True, exist_ok=True)
+                image = break_image(pdf, c, scratch / f"hyphen-{len(asked)}.png")
+            ans = hyphen_answer(model, c, image)
             if ans:
                 hyph[c["key"]] = ans
             asked.append({"type": "hyphen", "key": c["key"], "context": c["context"], "answer": ans})

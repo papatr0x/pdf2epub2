@@ -97,7 +97,7 @@ def stage_decide(p: Paths, model) -> list[dict]:
 
     overrides = load_overrides(p.overrides)
     title = read_json(p.document)["metadata"].get("title", "")
-    asked = decide(read_json(p.review_json), overrides, title, model)
+    asked = decide(read_json(p.review_json), overrides, title, model, p.pdf, p.dir / "assist")
     if asked:
         write_json(p.overrides, overrides)
     print(f"[assist] {sum(a['answer'] is not None for a in asked)} of {len(asked)} case(s) decided -> {p.overrides}")

@@ -41,15 +41,16 @@ def body(paragraphs: int = 3) -> list[tuple[float, str]]:
 
 
 def make_pdf(pages: list[list[tuple]]) -> Path:
-    """Pages 400x600, each a list of (x, text) or (x, text, size) lines set one
+    """Pages 400x600, each a list of (x, text), (x, text, size) or (x, text, size, font) lines set one
     leading apart; a line of None text leaves a blank line."""
     doc = pymupdf.open()
     for lines in pages:
         page = doc.new_page(width=400, height=600)
         y = 60
-        for x, text, *size in lines:
+        for x, text, *rest in lines:  # (x, text[, size[, font]])
             if text is not None:
-                page.insert_text((x, y), text, fontname=FONT, fontsize=size[0] if size else SIZE)
+                page.insert_text((x, y), text, fontname=rest[1] if len(rest) > 1 else FONT,
+                                 fontsize=rest[0] if rest else SIZE)
             y += LEADING
     path = Path(tempfile.mkdtemp()) / "synthetic.pdf"
     doc.save(path)

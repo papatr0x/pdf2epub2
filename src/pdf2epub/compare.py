@@ -42,6 +42,8 @@ def convert(pdf: Path, root: Path, drop_filler: bool) -> tuple[str, float, bool]
 
     p = Paths(pdf, root / "out")
     p.epub = root / "epub" / pdf.with_suffix(".epub").name
+    shutil.rmtree(p.dir, ignore_errors=True)  # a run that fails leaves nothing stale to compare
+    p.epub.unlink(missing_ok=True)
     p.dir.mkdir(parents=True, exist_ok=True)
     p.epub.parent.mkdir(parents=True, exist_ok=True)
     for src in (ROOT / "saved" / "out" / p.slug / "overrides.json", Path("out") / p.slug / "overrides.json"):
