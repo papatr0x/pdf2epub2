@@ -40,6 +40,7 @@ KICKER = re.compile(r"^(chapter|part|appendix|lecture|book|section)\s+[\w.]+$", 
 BIBLIO_TITLE = re.compile(r"^(references|bibliography|works cited|sources|literature)$", re.I)
 INDEX_TITLE = re.compile(r"^(general |subject )?index$", re.I)
 EQ_TAG = re.compile(r"\(\d+\)\s*$")
+EQ_NUMBER = re.compile(r"^\(\d+(\.\d+)*[a-z]?\)$")  # "(2.1)", set in the margin beside its equation
 MATH_FONT = re.compile(r"^(MT(SYN|MI|EX)|MT2(B?MIT|SY.|EX.)|CM(MI|SY|EX)|MSAM|MSBM|Symbol|MathematicalPi)", re.I)
 SYMBOL_FONT = re.compile(r"SY|EX", re.I)  # math symbols / big operators: no character is what it shows
 PAREN_ITEM = re.compile(r"\s*\(")  # an item marker in parentheses, which a reference can look like
@@ -613,6 +614,7 @@ class Extractor:
 
         left = self._margin(pno, rows, "left")
         right = self._margin(pno, rows, "right")
+        rows = self._margin_numbers(rows, left, right)
         body_rows = [r for r in rows if self._kind_size(r) == "body"]
         last_body_y = max((r.y1 for r in body_rows), default=0)
         last_body_y = self._notes_top(pno, rows, last_body_y)
@@ -647,6 +649,12 @@ class Extractor:
             items.append((blk.y0, blk.kind, blk))
             for r in blk.rows:
                 kinds[id(r)] = None
+        for r in rows:  # a margin number whose row made no display goes back into its text
+            if getattr(r, "eqno", None) and kinds[id(r)] is not None and hasattr(r, "eqno_chars"):
+                r.chars = r.eqno_chars
+                r.runs = build_runs(r.chars)
+                r.eqno = None
+                self.stats["margin_eq_numbers_kept_in_text"] += 1
         for r in self._math_lines(page, pno, rows, kinds):
             kinds[id(r)] = None  # the pieces of a line of math: in its image
         for r in self._stacked_scripts(page, pno, rows, kinds):
@@ -689,8 +697,8 @@ class Extractor:
                         and box_of.get(id(items[k + 1][2])) == box:
                     k += 1
                     group.append(items[k][2])
-                if self.cur is not None and self._in_margin(group, l, r_):
-                    self._margin_note(group)  # set beside a paragraph: it stays whole
+                if self._in_margin(group, l, r_):
+                    self.stats["margin_notes"] += len(group)  # a note beside the text: left out
                 else:
                     self._small_group(group, l, r_, pno)
             else:
@@ -977,13 +985,17 @@ class Extractor:
                     cur = 0
             return words >= 3
 
-        seeds = [r for r in free if kinds[id(r)] == "body" and id(r) not in held
-                 and (r.x0 > left + 2 * indent or (r.x0 > left + 0.5 * indent and all_math(r)))]
+        # a row with its equation number in the margin is a display, small as its scripts may make it
+        seeds = [r for r in free if id(r) not in held and (
+            (kinds[id(r)] == "body" and (r.x0 > left + 2 * indent or (r.x0 > left + 0.5 * indent and all_math(r))))
+            or (getattr(r, "eqno", None) and kinds[id(r)] is not None))]
         strokes = [pymupdf.Rect(d["rect"]) + (0, -0.5, 0, 0.5) for d in page.get_drawings()
                    if d["rect"].height <= 1.5 and d["rect"].width < 0.9 * (right - left)]
         groups: list[list[Row]] = []
         for r in sorted(seeds, key=lambda r: r.y0):
-            if groups and r.y0 < max(g.y1 for g in groups[-1]) + 0.5 * pitch:
+            numbered = getattr(r, "eqno", None) and any(getattr(q, "eqno", None) for q in groups[-1]) \
+                if groups else False  # a second number: the next equation starts here
+            if groups and r.y0 < max(g.y1 for g in groups[-1]) + 0.5 * pitch and not numbered:
                 groups[-1].append(r)
             else:
                 groups.append([r])
@@ -1011,13 +1023,15 @@ class Extractor:
                         g.append(r)
                         taken.add(id(r))
             g.sort(key=lambda r: (r.y0, r.x0))
+        groups = [part for g in groups for part in _by_number(g)]
         out = list(tables)
         for k, g in enumerate(groups):
             members = {id(r) for r in g}
             top, bottom = min(r.y0 for r in g), max(r.y1 for r in g)
             x0, x1 = min(r.x0 for r in g), max(r.x1 for r in g)
-            if any(id(r) not in members and min(r.y1, bottom) - max(r.y0, top) > 0.4 * (r.y1 - r.y0)
+            if any(id(r) not in taken and min(r.y1, bottom) - max(r.y0, top) > 0.4 * (r.y1 - r.y0)
                    and r.x0 < x1 + 2 * indent and r.x1 > x0 - 2 * indent
+                   and re.search(r"[^\W\d_]{3}", r.text)  # words, not a limit of the sum above ("y")
                    for r in rows):
                 continue  # shares its line with running text: inline math, not a display
             text = " ".join(r.text.strip() for r in g)
@@ -1052,6 +1066,9 @@ class Extractor:
                     runs[-1]["t"] = runs[-1]["t"][:m.start()].rstrip()
                     if not runs[-1]["t"]:
                         runs.pop()
+                number = next((r.eqno for r in g if getattr(r, "eqno", None)), None)
+                if number:
+                    block["tag"] = number
                 out.append(Display(g[0].y0, "eq", g, block))
                 continue
             region = (region + (-3, -3, 3, 3)) & unrotated_rect(page)
@@ -1069,7 +1086,11 @@ class Extractor:
             alt = " ".join(text.replace("\ufffd", " ").split())
             img = {"src": f"images/{path.name}", "w": round(region.width * zoom), "h": round(region.height * zoom),
                    "width_em": round(region.width / self.p["body_size"], 2)}
-            out.append(Display(g[0].y0, "eq", g, {"t": "eq", "img": img, "alt": alt}))
+            block = {"t": "eq", "img": img, "alt": alt}
+            number = next((r.eqno for r in g if getattr(r, "eqno", None)), None)
+            if number:
+                block["tag"] = number
+            out.append(Display(g[0].y0, "eq", g, block))
             self.stats["equation_images"] += 1
         return out
 
@@ -1597,18 +1618,47 @@ class Extractor:
         gap = 0.5 * self.p["para_indent"]
         return all(r.x1 < left - gap for r in rows) or all(r.x0 > right + gap for r in rows)
 
-    def _margin_note(self, rows: list[Row]) -> None:
-        """A margin note met inside a paragraph: emitted before it, as a label of its own,
-        while the paragraph stays open (it is emitted once it closes)."""
-        runs: list[dict] = []
+    def _margin_numbers(self, rows: list[Row], left: float, right: float) -> list[Row]:
+        """Equation numbers set in the margin beside their equation ("(2.1)  p(X = x)"):
+        taken off the row, whole or as its first word, and kept on the equation's row
+        (``eqno``), which is a display however far it is indented."""
+        out: list[Row] = []
+        loose: list[Row] = []
         for r in rows:
-            if runs:
-                add_run(runs, " ", "")
-            runs.extend(copy_runs(r.runs))
-        block = {"t": "p", "cls": "small", "runs": runs}
-        self._strip_runs(block["runs"])
-        self._emit(block)
-        self.stats["margin_notes"] += 1
+            ink = [k for k, c in enumerate(r.chars) if not c.c.isspace()]
+            if not ink:
+                out.append(r)
+                continue
+            end = ink[0]  # the first word: up to a space or a gap
+            while end + 1 < len(r.chars) and not r.chars[end + 1].c.isspace() \
+                    and r.chars[end + 1].x0 - r.chars[end].x1 < 0.25 * r.size:
+                end += 1
+            word = "".join(c.c for c in r.chars[ink[0]:end + 1])
+            outside = r.chars[end].x1 < left - 2 or r.chars[ink[0]].x0 > right + 2
+            if not (EQ_NUMBER.match(word) and outside):
+                out.append(r)
+            elif not any(not c.c.isspace() for c in r.chars[end + 1:]):
+                loose.append(r)  # the number alone: its equation is a row of its own
+            else:
+                rest = r.chars[end + 1:]
+                while rest and rest[0].c.isspace():
+                    rest = rest[1:]
+                r.eqno_chars = r.chars  # put back should the row be no display after all
+                r.chars = rest
+                r.runs = build_runs(rest)
+                r.eqno = word
+                out.append(r)
+        for n in loose:  # beside the row it is level with
+            mid = (n.y0 + n.y1) / 2
+            near = [r for r in out if r.horizontal and r.y0 - 2 <= mid <= r.y1 + 2 and not getattr(r, "eqno", None)]
+            if near:
+                min(near, key=lambda r: abs((r.y0 + r.y1) / 2 - mid)).eqno = n.text.strip()
+            else:
+                out.append(n)
+        numbered = sum(1 for r in out if getattr(r, "eqno", None))
+        if numbered:
+            self.stats["margin_eq_numbers"] += numbered
+        return out
 
     def _small_group(self, rows: list[Row], left: float, right: float, pno: int) -> None:
         """Quotes, verse, bibliographies, lists: smaller type, item breaks from geometry."""
@@ -2613,3 +2663,18 @@ def _apply_replacements(doc: dict, rules: list[dict]) -> None:
             for run in runs:
                 for rule in rules:
                     run["t"] = run["t"].replace(rule["find"], rule["replace"])
+
+
+def _by_number(group: list[Row]) -> list[list[Row]]:
+    """A display holding several numbered equations, one part per number: each row goes
+    with the number nearest it, splitting halfway between the numbered rows."""
+    numbered = [r for r in group if getattr(r, "eqno", None)]
+    if len(numbered) < 2:
+        return [group]
+    mids = [(r.y0 + r.y1) / 2 for r in numbered]
+    cuts = [(a + b) / 2 for a, b in zip(mids, mids[1:])]
+    parts: list[list[Row]] = [[] for _ in numbered]
+    for r in group:
+        mid = (r.y0 + r.y1) / 2
+        parts[sum(mid > c for c in cuts)].append(r)
+    return [p for p in parts if p]

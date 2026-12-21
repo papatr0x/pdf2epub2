@@ -358,6 +358,32 @@ class FrontPages(unittest.TestCase):
         self.assertEqual(texts, ["Ann Lee\nLund", "Bo Kim\nMalmo"])
 
 
+class BriefContents(unittest.TestCase):
+    def test_brief_contents_is_a_contents_page(self):
+        # book F: "Brief Contents" (parts and chapters, two pages) before the full
+        # "Contents": its first page came out as a chapter with its entries run together,
+        # its second, short, as a dedication page in front of the book's navigation
+        from pdf2epub.frontmatter import detect
+
+        def page(*lines: str) -> list:
+            rows = []
+            for k, t in enumerate(lines):
+                r = char_row(t, 50)
+                for c in r.chars:
+                    c.y0, c.y1 = 20 + 14 * k, 30 + 14 * k
+                rows.append(r)
+            return rows
+
+        heading = page("Brief Contents")[0]
+        for c in heading.chars:
+            c.size = 16
+        pages = [(0, page("A Book Title", "Some Author")),
+                 (1, [heading] + page("I Basics 1", "1 Introduction 3", "2 State Estimation 13")[0:3]),
+                 (2, page("vi Brief Contents", "16 Planning Under Doubt 547", "17 Exploration 569"))]
+        roles = detect(pages, 10, "Times-Roman", 14, None)
+        self.assertEqual((roles.get("1"), roles.get("2")), ("contents", "contents"), roles)
+
+
 class FormulaSvg(unittest.TestCase):
     def test_inline_svg_takes_the_text_colour_and_unique_ids(self):
         import tempfile

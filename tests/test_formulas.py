@@ -223,5 +223,78 @@ class DisplayUnderProse(unittest.TestCase):
         self.assertTrue(any("Then" in t and "For all" in t for _, t in blocks(out)), blocks(out))
 
 
+
+class EquationNumberInTheMargin(unittest.TestCase):
+    """book F: "(2.1)" set in the left margin, its equation flush with the text column:
+    the number was read as the start of a line of running text and the equation as prose."""
+
+    def convert(self, apart: bool, limit: bool = False) -> dict:
+        import tempfile
+        from pathlib import Path
+
+        from pdf2epub.analyze import analyze
+        from pdf2epub.extract import extract
+        from tests.synthetic import FONT, LEADING, SIZE
+
+        doc = pymupdf.open()
+        for _ in range(2):
+            page, y = doc.new_page(width=400, height=600), 60
+            for x, t in body(2) + [(LEFT, "we write")]:
+                page.insert_text((x, y), t, fontname=FONT, fontsize=SIZE)
+                y += LEADING
+            y += LEADING
+            if apart:  # the number a line of its own in the PDF
+                page.insert_text((14, y), "(2.1)", fontname=FONT, fontsize=SIZE)
+                page.insert_text((LEFT, y), "p(a) = b", fontname="symb", fontsize=SIZE)
+            elif limit:  # a sum with its limit set under it
+                page.insert_text((14, y), "(2.1)", fontname=FONT, fontsize=SIZE)
+                page.insert_text((LEFT, y), "p(a) =", fontname="symb", fontsize=SIZE)
+                page.insert_text((LEFT + 40, y + 2), "\u2211", fontname="symb", fontsize=16)
+                page.insert_text((LEFT + 56, y), "p(a | y) p(y)", fontname="symb", fontsize=SIZE)
+                page.insert_text((LEFT + 44, y + 9), "y", fontname="symb", fontsize=7)
+            else:  # the number and the equation one line
+                page.insert_text((14, y), "(2.1)" + " " * 12 + "p(a) = b", fontname="symb", fontsize=SIZE)
+            if limit:  # a second equation right under it, an integral reaching up to the
+                # limit "y" under the first one's sum
+                y += 20
+                page.insert_text((14, y), "(2.2)", fontname=FONT, fontsize=SIZE)
+                page.insert_text((LEFT, y), "p(a) =", fontname="symb", fontsize=SIZE)
+                page.insert_text((LEFT + 40, y + 6), "\u222b", fontname="symb", fontsize=26)
+                page.insert_text((LEFT + 52, y), "b(a) da", fontname="symb", fontsize=SIZE)
+            y += 2 * LEADING
+            for x, t in body(1):
+                page.insert_text((x, y), t, fontname=FONT, fontsize=SIZE)
+                y += LEADING
+        pdf = Path(tempfile.mkdtemp()) / "e.pdf"
+        doc.save(pdf)
+        return extract(pdf, analyze(pdf)[0], {}, Path(tempfile.mkdtemp()))[0]
+
+    def check(self, doc: dict, tags: tuple = ("(2.1)",)) -> None:
+        eqs = [b for s in doc["sections"] for b in s["blocks"] if b.get("cls") == "eq" or b["t"] == "eq"]
+        self.assertEqual([b.get("tag") for b in eqs], list(tags) * 2, eqs)  # one page, then the other
+        text = " ".join(" ".join(r["t"] for r in b.get("runs", [])) for s in doc["sections"] for b in s["blocks"])
+        for t in tags:
+            self.assertNotIn(t, text)  # the number is the equation's tag, not text
+
+    def test_number_starting_the_equation_line(self):
+        self.check(self.convert(apart=False))
+
+    def test_number_set_apart_beside_the_equation(self):
+        self.check(self.convert(apart=True))
+
+    def test_two_numbered_equations_one_under_the_other(self):
+        # book F (2.11)-(2.12): both made one display with the first number only, or the
+        # second was dropped: the "y" under the first one's sum, level with the second's
+        # integral, counted as running text sharing its line
+        self.check(self.convert(apart=False, limit=True), ("(2.1)", "(2.2)"))
+
+    def test_number_goes_on_the_left_of_its_equation(self):
+        from pdf2epub.epub import section_html
+
+        html = section_html({"id": "s01", "notes": [], "blocks": [{"t": "p", "cls": "eq", "tag": "(2.1)",
+                                                      "runs": [{"t": "p(a) = b", "s": ""}]}]})
+        self.assertRegex(html, r'<p class="eq"><span class="eqno">\(2\.1\)</span>p\(a\) = b</p>')
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -156,7 +156,8 @@ class FigureCrop(unittest.TestCase):
 class MarginNote(unittest.TestCase):
     def test_note_in_the_margin_leaves_the_paragraph_whole(self):
         # book F p42: a keyword in small type in the outer margin, level with
-        # a line of a paragraph, broke that paragraph in two around it
+        # a line of a paragraph, broke that paragraph in two around it; such notes are
+        # left out of the EPUB
         import tempfile
         from pathlib import Path
 
@@ -182,7 +183,7 @@ class MarginNote(unittest.TestCase):
         para = [t for t in texts if "The walker keeps" in t]
         self.assertEqual(len(para), 2)  # once per page, each whole
         self.assertTrue(all(t.endswith("found again later on.") for t in para))
-        self.assertEqual(texts.index(para[0]) - 1, texts.index("KEYWORD"))  # the label just before it
+        self.assertNotIn("KEYWORD", " ".join(texts))  # a note in the margin is left out
 
 
 class NumberedItemAtPageTop(unittest.TestCase):

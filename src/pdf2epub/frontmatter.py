@@ -21,7 +21,9 @@ from pdf2epub.model import copy_runs, plain
 from pdf2epub.textline import Row, build_runs
 
 KEEP = ("blurb", "title", "copyright", "dedication")
-CONTENTS = re.compile(r"^(table of )?contents$|^contenidos?$|^índice general$|^inhalt(sverzeichnis)?$", re.I)
+# the contents, and its short version some books set before it ("Brief Contents")
+CONTENTS = re.compile(r"^((table of |brief |summary of )?contents( in brief| at a glance)?|contenidos?|índice( general)?"
+                      r"|inhalt(sverzeichnis)?)$", re.I)
 COPYRIGHT = re.compile(r"©|\bISBN\b|all rights reserved|todos los derechos", re.I)
 # headings that open the book's own text before its contents page (one publisher puts the
 # forewords and the preface first): those pages are extracted as body sections
