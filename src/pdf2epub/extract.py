@@ -19,11 +19,12 @@ from pathlib import Path
 
 import pymupdf
 
-from pdf2epub import frontmatter
+from pdf2epub import boundaries, frontmatter
 from pdf2epub.model import Run, add_run, copy_runs, plain
 from pdf2epub.textline import Char, Row, build_runs, document_rows, page_rows
 from pdf2epub.vector import figure_regions, is_label, page_art
 
+BIG_OPERATORS = "∑∏∫∮⋃⋂⨁⨂√"
 PROSE_WORD = re.compile(r"(?<!\S)[a-z]{4,}[,.;:]?(?!\S)")
 BOX_LABEL = re.compile(r"\s*(Exercise|Problem|Example|Theorem|Lemma|Proposition|Corollary|Definition|Remark|Note)\s+\d+(\.\d+)*\b", re.I)
 INDEX_LOCATOR_END = re.compile(r"(\d|\b[ivxlc]+)\s*$")  # an index line ending with its page numbers
@@ -232,9 +233,11 @@ def has_ink(page: pymupdf.Page, clip: pymupdf.Rect, hide: list[pymupdf.Rect]) ->
     return min(pix.samples) < 200
 
 
-def vector_snippet(doc: pymupdf.Document, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect) -> str:
+def vector_snippet(doc: pymupdf.Document, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect,
+                   drop: list[pymupdf.Rect] = ()) -> str:
     """The region `view` of a page as SVG, glyphs drawn as paths: everything outside
-    `keep` is removed first, so the file holds only what the region shows."""
+    `keep` is removed first, so the file holds only what the region shows; so are the
+    glyphs at the points of `drop` (the lines around a formula set close to it)."""
     tmp = pymupdf.open()
     tmp.insert_pdf(doc, from_page=pno, to_page=pno)
     page = tmp[0]
@@ -244,6 +247,8 @@ def vector_snippet(doc: pymupdf.Document, pno: int, keep: pymupdf.Rect, view: py
                 pymupdf.Rect(full.x0, keep.y0, keep.x0, keep.y1), pymupdf.Rect(keep.x1, keep.y0, full.x1, keep.y1)):
         if not out.is_empty:
             page.add_redact_annot(out)
+    for r in drop:
+        page.add_redact_annot(r)
     page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE,
                           graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED, text=pymupdf.PDF_REDACT_TEXT_REMOVE)
     page.set_cropbox(view & full)
@@ -302,16 +307,70 @@ def hang_term(lead: Row, r: Row, indent: float) -> str:
 RUNIN_TERM_WORDS = 8  # "Evidence that claims correspond to facts."
 
 
+def _shared_edge(ends: list[float], column: float, size: float) -> float | None:
+    """The right edge a set-in block's lines are justified to: one that three lines
+    reach (within 1.5 pt), or two with none beyond it. Else the widest line when
+    there are two, or when it nearly fills the column (a passage wrapping short of
+    it). None for ragged lines well short of the column: a template or list set line
+    by line, whose widest line is no measure ("Analyze ... / for the purpose of ...")."""
+    near = {e: [x for x in ends if abs(x - e) < 1.5] for e in ends}
+    for e, group in sorted(near.items(), key=lambda kv: (-len(kv[1]), -kv[0])):
+        if len(group) >= 3 or (len(group) == 2 and max(ends) < max(group) + 1.5):
+            return max(group)
+    widest = max(ends)
+    if len(ends) <= 2 or column - widest < 4 * size:
+        return widest
+    return None
+
+
+SUSPENDED = {"and", "or", "nor"}  # after a line-end hyphen: a suspended compound ("pre- and post-test")
+CROP_STEP = 12.0  # points a cut edge of a figure's crop moves out per round
+CROP_ROUNDS = 3
+EDGE_INK = 0.5  # an edge darker over more of its length is a frame or a rule, not a cut
+
+
+def ink_edges(pix: pymupdf.Pixmap) -> list[str]:
+    """The edges of a rendered crop (as seen on the image) that ink runs into: some of
+    the edge's pixels are dark, but not most of them (a frame drawn along it)."""
+    gray = pix if pix.n == 1 else pymupdf.Pixmap(pymupdf.csGRAY, pix if not pix.alpha else pymupdf.Pixmap(pix, 0))
+    w, h, s, st = gray.width, gray.height, gray.samples, gray.stride
+    def share(points) -> float:
+        points = list(points)
+        return sum(s[y * st + x] < 160 for x, y in points) / max(len(points), 1)
+    edges = {"top": share((x, 0) for x in range(w)), "bottom": share((x, h - 1) for x in range(w)),
+             "left": share((0, y) for y in range(h)), "right": share((w - 1, y) for y in range(h))}
+    return [e for e, v in edges.items() if 0 < v < EDGE_INK]
+
+
+def _word_fits(line: list[Char], nxt: list[Char], right: float) -> bool:
+    """Would the next line's first word have fitted at the end of this line, before
+    ``right``? If not, the line only wrapped: the text goes on ("rules for action. /
+    Children may play..."); if it would, the break was meant (one item per line)."""
+    ink = [c for c in line if not c.c.isspace()]
+    rest = [c for c in nxt if not c.c.isspace()]
+    if not ink or not rest:
+        return True
+    word = []
+    for c in nxt[next(k for k, c in enumerate(nxt) if not c.c.isspace()):]:
+        if c.c.isspace():
+            break
+        word.append(c)
+    space = 0.25 * ink[-1].size
+    return ink[-1].x1 + space + (word[-1].x1 - word[0].x0) <= right + 0.5
+
+
 def runin_term(row: Row) -> str:
-    """The term of a run-in description: a few words closed by a period (or "?", or a
-    parenthesis) at the start of the line, then a wide space before the text
-    ("Motivation.   Reviews the topic...", "Knowledgeable?   “Linux is...")."""
+    """The term of a run-in description: a few words at the start of the line, closed by
+    a period (or "?", or a parenthesis) or set in another style than the text, then a
+    wide space before the text ("Motivation.   Reviews the topic...", "Knowledgeable?
+    “Linux is...", "Record   something...")."""
     ink = [c for c in row.chars if not c.c.isspace()]
     for a, b in zip(ink, ink[1:]):
         if b.x0 - a.x1 > 0.8 * a.size:
             term = "".join(c.c for c in row.chars if c.x1 <= a.x1 + 0.1).strip()
             words = term.split()
-            ok = term[-1:] in ".?!)" and 0 < len(words) <= RUNIN_TERM_WORDS and term[:1].isupper()
+            styled = {c.flags for c in ink if c.x1 <= a.x1 + 0.1} != {b.flags}  # "Record   something..."
+            ok = (term[-1:] in ".?!)" or styled) and 0 < len(words) <= RUNIN_TERM_WORDS and term[:1].isupper()
             return term if ok else ""
         if a.x1 > row.x0 + 0.5 * (row.x1 - row.x0):
             break
@@ -423,7 +482,7 @@ def book_context(all_rows: dict[int, list[Row]], doc: pymupdf.Document | None = 
 
 class Extractor:
     def __init__(self, pdf_path: Path, params: dict, overrides: dict, out_dir: Path,
-                 drop_filler: bool = False):
+                 drop_filler: bool = True):
         self.doc = pymupdf.open(pdf_path)
         self.pdf_path = pdf_path
         self.p = params
@@ -457,6 +516,9 @@ class Extractor:
         self.hang_x = 0.0  # where the open description's text lines start
         self.lead_left = 0.0
         self.note_page = -2  # the last page with footnotes
+        self.book_pages = self.p.get("excerpt_of", {}).get("pages")  # excerpt page -> book page
+        self.last_book_page: int | None = None
+        self.item_tail: tuple | None = None  # a line after an item's short last line, taken as its turnover
         self.term_x = 0.0  # where the open description's term starts
         self.last_body: tuple | None = None  # (page, row) of the last body line
         self.closed: tuple | None = None  # (block, first row, left) of the last paragraph closed
@@ -498,6 +560,7 @@ class Extractor:
             "cover": cover_src,
             "sections": [s.__dict__ for s in sections],
             "stats": dict(self.stats),
+            "math_fonts": sorted(self.raw_math),  # their glyphs are drawn: validation counts them so
         }
         if front:
             doc["front"] = front
@@ -507,6 +570,10 @@ class Extractor:
     def _page(self, pno: int, rows: list[Row]) -> None:
         page = self.doc[pno]
         label = self.page_labels[pno]
+        book_pno = self.book_pages[pno] if self.book_pages else pno
+        if self.cur is not None and self.last_book_page is not None and book_pno - self.last_book_page > 1:
+            self._close_para()  # an excerpt sets far pages side by side: no text runs from one to the other
+        self.last_book_page = book_pno
         if label:  # the printed page starts here: mark it (epub:type="pagebreak")
             if self.pb_inline or self.pb_block:  # a page with nothing on it
                 self._emit({"t": "pb", "n": self.pb_inline or self.pb_block})
@@ -532,6 +599,8 @@ class Extractor:
         for r in rows:
             if self.raw_math and any(self._unmapped(c) for c in r.chars):
                 r.runs = self._math_runs(page, pno, r)  # formulas whose text the PDF scrambles
+            elif "\ufffd" in r.text:
+                r.runs = self._glyph_runs(page, pno, r)
         rows = self._split_side_captions(page, rows)
         figures, consumed = self._figures(pno, page, rows)
         rows = [r for k, r in enumerate(rows) if k not in consumed]
@@ -568,10 +637,18 @@ class Extractor:
             for r in rows:  # entries with a hanging indent, as in a bibliography in small type
                 if kinds[id(r)] == "body":
                     kinds[id(r)] = "small"
-        for blk in self._display_blocks(pno, page, rows, kinds, left, right, box_of):
+        displays = self._display_blocks(pno, page, rows, kinds, left, right, box_of)
+        for k, (bl, br) in margins.items():  # a box's own displays ("Problem 3.3" sets equation (12))
+            inside = [r for r in rows if box_of.get(id(r)) == k]
+            displays += self._display_blocks(pno, page, inside, kinds, bl, br, {}, f"b{k}")
+        for blk in displays:
             items.append((blk.y0, blk.kind, blk))
             for r in blk.rows:
                 kinds[id(r)] = None
+        for r in self._math_lines(page, pno, rows, kinds):
+            kinds[id(r)] = None  # the pieces of a line of math: in its image
+        for r in self._stacked_scripts(page, pno, rows, kinds):
+            kinds[id(r)] = None  # limits set over and under a line's operator: in its math image
         for r in rows:
             if kinds[id(r)] is not None:
                 items.append((r.y0, kinds[id(r)], r))
@@ -613,6 +690,8 @@ class Extractor:
                 self._small_group(group, l, r_, pno)
             else:
                 getattr(self, f"_on_{kind}")(obj, l, r_, pno)
+                if kind == "body" and self.cur is not None:
+                    self._track(obj, pno, r_)
             if box_id and self.cur is not None:
                 self.cur.setdefault("box", box_id)
             if box_id and isinstance(obj, Display):
@@ -817,6 +896,17 @@ class Extractor:
         content = _content(self._section().blocks)
         return content[-1] if content else None
 
+    def _track(self, r: Row, pno: int, right: float) -> None:
+        """Where the open paragraph's text came from: its first and last line (page,
+        x0, y0, x1, y1), the right edge of its widest line and of its column, and its
+        line count; enough to tell a line the typesetter wrapped from one set short."""
+        box = [pno, round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1)]
+        self.cur.setdefault("_first", box)
+        self.cur["_last"] = box
+        self.cur["_lines"] = self.cur.get("_lines", 0) + 1
+        self.cur["_right"] = round(max(self.cur.get("_right", 0), r.x1), 1)
+        self.cur["_column"] = round(right, 1)
+
     def _close_para(self) -> None:
         if self.cur is not None:
             self.closed = (self.cur, self.lead[1], self.lead_left) if self.lead is not None else None
@@ -841,7 +931,7 @@ class Extractor:
     _on_signature = _on_eq
 
     def _display_blocks(self, pno: int, page: pymupdf.Page, rows: list[Row], kinds: dict,
-                        left: float, right: float, box_of: dict) -> list["Display"]:
+                        left: float, right: float, box_of: dict, tag: str = "") -> list["Display"]:
         """Display equations and flush-right blocks (signatures): body-size rows set well
         inside the text block, grouped while they touch vertically."""
         indent, pitch = self.p["para_indent"], self.p["line_pitch"]
@@ -860,7 +950,16 @@ class Extractor:
                          or (id(above) in held and abs(r.x0 - above.x0) < 1))  # the item's next lines
             if r.y0 - above.y1 < 0.6 * pitch and continues:
                 held.add(id(r))
-        seeds = [r for r in free if kinds[id(r)] == "body" and r.x0 > left + 2 * indent and id(r) not in held]
+        def mathy(r: Row) -> bool:  # set in math fonts, or holding glyphs the PDF does not decode
+            return any(c.c == "\ufffd" or MATH_FONT.search(c.font) or c.font in self.raw_math for c in r.chars)
+
+        def all_math(r: Row) -> bool:
+            marks = [c for c in r.chars if not c.c.isspace()]
+            return len(marks) >= 2 and all(c.c == "\ufffd" or MATH_FONT.search(c.font) or c.font in self.raw_math
+                                           or not c.c.isalpha() for c in marks) \
+                and any(MATH_FONT.search(c.font) or c.font in self.raw_math for c in marks)
+        seeds = [r for r in free if kinds[id(r)] == "body" and id(r) not in held
+                 and (r.x0 > left + 2 * indent or (r.x0 > left + 0.5 * indent and all_math(r)))]
         strokes = [pymupdf.Rect(d["rect"]) + (0, -0.5, 0, 0.5) for d in page.get_drawings()
                    if d["rect"].height <= 1.5 and d["rect"].width < 0.9 * (right - left)]
         groups: list[list[Row]] = []
@@ -879,9 +978,15 @@ class Extractor:
                     if st.intersects(region + (0, -0.4 * pitch, 0, 0.4 * pitch)) \
                             and st.x0 >= region.x0 - 2 * indent and st.x1 <= region.x1 + 2 * indent:
                         region |= st
+                math_group = any(mathy(r) for r in g)
                 for r in free:
-                    if id(r) not in taken and (r.x0 > left + 2 * indent or r.x1 < right - 2 * indent
-                                               or not PROSE_WORD.search(r.text)) \
+                    words = len(PROSE_WORD.findall(r.text))
+                    prose = (r.x0 <= left + 2 * indent and words >= 3) or (math_group and (
+                        words >= 2 or (not mathy(r) and len(re.findall(r"[^\W\d_]{4,}", r.text)) >= 2)))
+                    if id(r) not in taken and not prose \
+                            and (r.x0 > left + 2 * indent or r.x1 < right - 2 * indent
+                                 or not PROSE_WORD.search(r.text)
+                                 or (mathy(r) and len(PROSE_WORD.findall(r.text)) < 2)) \
                             and pymupdf.Rect(r.bbox).intersects(
                                 region + (-2 * indent, -0.3 * pitch, 2 * indent, 0.3 * pitch)):
                         g.append(r)
@@ -891,7 +996,9 @@ class Extractor:
         for k, g in enumerate(groups):
             members = {id(r) for r in g}
             top, bottom = min(r.y0 for r in g), max(r.y1 for r in g)
+            x0, x1 = min(r.x0 for r in g), max(r.x1 for r in g)
             if any(id(r) not in members and min(r.y1, bottom) - max(r.y0, top) > 0.4 * (r.y1 - r.y0)
+                   and r.x0 < x1 + 2 * indent and r.x1 > x0 - 2 * indent
                    for r in rows):
                 continue  # shares its line with running text: inline math, not a display
             text = " ".join(r.text.strip() for r in g)
@@ -929,7 +1036,16 @@ class Extractor:
                 out.append(Display(g[0].y0, "eq", g, block))
                 continue
             region = (region + (-3, -3, 3, 3)) & unrotated_rect(page)
-            path = self._formula(page, pno, region, region, f"p{pno:03d}-eq{k}")
+            for r in rows:  # the padding stops short of the text lines above and below
+                if id(r) in members or r.x1 < region.x0 or r.x0 > region.x1:
+                    continue
+                mid = (r.y0 + r.y1) / 2
+                if mid < top:  # down to its descenders (a tall integral may reach into its box)
+                    base = max((c.base for c in r.chars if c.base), default=r.y1)
+                    region.y0 = max(region.y0, min(r.y1, base + 0.22 * r.size) + 0.3)
+                elif mid > bottom:
+                    region.y1 = min(region.y1, r.y0 - 0.3)
+            path = self._formula(page, pno, region, region, f"p{pno:03d}-eq{tag}{k}")
             zoom = max(self.p["image_dpi"], 300) / 72
             alt = " ".join(text.replace("\ufffd", " ").split())
             img = {"src": f"images/{path.name}", "w": round(region.width * zoom), "h": round(region.height * zoom),
@@ -1101,9 +1217,8 @@ class Extractor:
                 for k, w in enumerate(words))
         def join(prev: dict, cells: list) -> None:
             for k, c in enumerate(cells):
-                if c:
-                    add_run(prev["cells"][k], " ", "")
-                    prev["cells"][k].extend(c)
+                if c:  # as lines of a paragraph join: "ad-|ministrative" is one word
+                    self._append_line_raw(prev["cells"][k], c)
         centres = [(a + b) / 2 for a, b in spans]
         def head_cells(r: Row) -> tuple[list, list[int]]:
             """A header line's cells; one set over several columns, centred between them
@@ -1326,14 +1441,51 @@ class Extractor:
         if (is_item(r) or numbered) and not wrapped:  # "• ..." / "(a) ..." opens a list item
             self._close_para()
             self.cur = {"t": "p", "cls": "item", "runs": self._refs(copy_runs(r.runs))}
+            self.item_tail = None
             if BULLET.match(plain(self.cur["runs"])):  # an unordered list: the reader draws the mark
                 self.cur["bullet"] = True
                 _strip_bullet(self.cur["runs"])
             self.item_x = r.x0
             return
-        if self.cur is not None and self.cur["cls"] == "item":
+        if self.cur is not None and self.cur["cls"] in ("item", "item-more"):
             if not gap and self.item_x is not None and r.x0 > self.item_x + 0.3 * self.p["para_indent"]:
+                ended = above is not None and above[0] == pno and above[2] < above[3] - 2 * above[4] \
+                    and above[5] in ".:;!?"  # the line above was set short: the item may end there
+                if ended:  # kept with the item unless the next line goes back to the margin
+                    self.item_tail = (len(plain(self.cur["runs"])), r, self.cur.get("_last"), self.cur.get("_lines"))
+                elif self.item_tail is not None and line_above is not None and line_above[1] is self.item_tail[1]:
+                    # its second line hangs too: another paragraph of the item ("To make peer
+                    # tutoring work, ..." under its bullet), set apart, in the item's measure
+                    tail = self.item_tail
+                    self.item_tail = None
+                    head, rest = split_runs(self.cur["runs"], tail[0])
+                    if plain(rest).strip():
+                        bullet = self.cur.get("bullet")
+                        self.cur["runs"] = head
+                        self.cur["_last"], self.cur["_lines"] = tail[2], tail[3]
+                        self._close_para()
+                        self.cur = {"t": "p", "cls": "item-more", "runs": rest}
+                        if bullet:
+                            self.cur["bullet"] = True
+                        self._strip_runs(rest)
+                        self._track(tail[1], pno, right)
                 self._append_line(self.cur["runs"], r.runs, pno)  # hanging continuation
+                return
+            tail = self.item_tail
+            self.item_tail = None
+            if tail is not None and not gap and line_above is not None and line_above[0] == pno \
+                    and line_above[1] is tail[1] and abs(offset) < 1.5:
+                # "...are simulated. / [indent] The H0 hypothesis is tested ... / presented in...":
+                # a paragraph after the list, its first line taken for the item's turnover
+                head, rest = split_runs(self.cur["runs"], tail[0])
+                self.cur["runs"] = head
+                self.cur["_last"], self.cur["_lines"] = tail[2], tail[3]
+                self._close_para()
+                self.item_x = None
+                self.cur = {"t": "p", "cls": "", "runs": rest}
+                self._strip_runs(rest)
+                self._track(tail[1], pno, right)
+                self._append_line(self.cur["runs"], r.runs, pno)
                 return
             self._close_para()
             self.item_x = None
@@ -1355,6 +1507,7 @@ class Extractor:
                     self.cur["runs"] = head
                     self._close_para()
                     self.cur = {"t": "p", "cls": "noindent", "runs": tail}
+                    self._track(first, pno, right)
                     self.lead, self.lead_left = (pno, first), left
                 else:
                     term = ""
@@ -1425,10 +1578,13 @@ class Extractor:
             self._small_group(rows[cut:], left, right, pno)
             return
         main = [r for k, r in enumerate(rows) if k not in attrib]
+        column = right  # before a quotation narrows it to its own edge
         min_x = min(r.x0 for r in main)
         if len(main) > 1 and min_x > left + 0.5 * self.p["para_indent"]:
             # a block quote may be indented on the right too: measure against its own edge
-            right = min(right, max(r.x1 for r in main))
+            edge = _shared_edge([r.x1 for r in main], right, main[0].size)
+            if edge is not None:
+                right = min(right, edge)
         after_full = [r.x0 - min_x for prev, r in zip(main, main[1:]) if not self._short(prev, right)]
         hanging = bool(after_full) and sorted(after_full)[len(after_full) // 2] > 0.3 * self.p["para_indent"]
         cont_x = min_x + (sorted(after_full)[len(after_full) // 2] if hanging else 0)
@@ -1437,12 +1593,17 @@ class Extractor:
         for k, r in enumerate(rows):
             if k in attrib:
                 if k - 1 in attrib and self.cur is not None:  # keep the source's own line breaks
-                    add_run(self.cur["runs"], "\n", "")
-                    self.cur["runs"].extend(self._refs(copy_runs(r.runs)))
+                    if boundaries.line_break(rows[k - 1].text, r.text) == "sentence":
+                        self._append_line(self.cur["runs"], r.runs, pno)  # "‘Preface sur l’Utilite des / Mathematiques…’"
+                    else:
+                        add_run(self.cur["runs"], "\n", "")  # "Carl Sagan / The Demon-Haunted World"
+                        self.cur["runs"].extend(self._refs(copy_runs(r.runs)))
+                    self._track(r, pno, column)
                     prev = r
                     continue
                 self._close_para()  # "— Author", set flush right under a quotation
                 self.cur = {"t": "p", "cls": "attrib", "runs": self._refs(copy_runs(r.runs))}
+                self._track(r, pno, column)
                 prev = r
                 continue
             if hanging:
@@ -1460,6 +1621,7 @@ class Extractor:
                 self.cur = {"t": "p", "cls": cls, "runs": self._refs(copy_runs(r.runs))}
             else:
                 self._append_line(self.cur["runs"], r.runs, pno)
+            self._track(r, pno, column)
             prev = r
         self.after_break = cls == "quote"
 
@@ -1539,10 +1701,11 @@ class Extractor:
         m = None if prev.endswith("\xad") else re.search(r"([^\W\d_]+(?:-[^\W\d_]+)*)-$", prev)
         n = re.match(r"([^\W\d_]+)", head)
         if m and n and head[:1].islower():
-            joined = self._dehyphenate(m.group(1), n.group(1), prev, head, pno)
+            suspended = n.group(1).lower() in SUSPENDED  # "over- and underestimates"
+            joined = not suspended and self._dehyphenate(m.group(1), n.group(1), prev, head, pno)
             if joined:
                 runs[-1]["t"] = prev[:-1]
-            new[0]["t"] = head
+            new[0]["t"] = (" " if suspended else "") + head
         elif prev.endswith("\xad") or (re.search(r"\w[-–—]$", prev) and head[:1].isalnum()):
             new[0]["t"] = head  # "Austro-|Hungarian", "post-|1945", "1914–|18": the mark stays, no space
         elif re.search(URL_BREAK + "$", prev):
@@ -1568,20 +1731,26 @@ class Extractor:
         if joined != hyph:
             self.stats["hyphen_auto"] += 1
             return joined > hyph
-        if b.lower() in self.suffixes or not (self._known(last_a) or self._known(b)):
+        opens = last_a.lower() + "-"
+        if b.lower() in self.suffixes or not (self._known(b) or "-" in a or any(w.startswith(opens) for w in self.vocab)):
             self.stats["hyphen_auto"] += 1  # 'agree-|ments', 'adu-|lation': soft hyphen
             self.review.setdefault(key, {  # informational: joined word not attested in the book
                 "type": "hyphen_info", "key": key, "joined": last_a + b, "page": pno,
                 "context": f"…{prev[-40:]}|{head[:40]}…", "count": 0,
             })["count"] += 1
             return True
+        # neither spelling in the book, and what follows the hyphen is a word of its own
+        # ("ad-|ministrative" is no compound), or what precedes it opens compounds elsewhere
+        # in the book ("meta-analysis", so "meta-|analysts"), or a compound goes on: keep it.
+        # A kept hyphen reads ("sub-groups", "break-down"); a wrong join does not
+        # ("metaanalysts", "nondefectprone", "stateoftheart")
         self.stats["hyphen_review"] += 1
         case = self.review.setdefault(key, {
-            "type": "hyphen", "key": key, "default": "join", "page": pno,
+            "type": "hyphen", "key": key, "default": "keep", "page": pno,
             "context": f"…{prev[-40:]}|{head[:40]}…", "count": 0,
         })
         case["count"] += 1
-        return True
+        return False
 
     def _known(self, word: str) -> bool:
         """A word of the book, alone or as part of a hyphenated compound (quasi-, co-, non-)."""
@@ -1661,6 +1830,33 @@ class Extractor:
             return False
         return bool(SYMBOL_FONT.search(c.font)) or not (c.c.isascii() and c.c.isalnum())  # "ˇ" is β
 
+    def _glyph_runs(self, page: pymupdf.Page, pno: int, r: Row) -> list[Run]:
+        """The row's runs, with each token holding a glyph the PDF gives no character for
+        ("Θ(g(n))", "Σ", "→" in Writing) shown as a small image of that token."""
+        chars, runs, k = r.chars, [], 0
+        while k < len(chars):
+            j = k + 1  # a token ends at a space, or at a gap the PDF leaves without one
+            while j < len(chars) and chars[j].c.isspace() == chars[k].c.isspace() \
+                    and (chars[k].c.isspace() or chars[j].x0 - chars[j - 1].x1 < 0.2 * r.size):
+                j += 1
+            token = chars[k:j]
+            if any(c.c == "\ufffd" for c in token):
+                a, b = 0, len(token)  # the token's own punctuation after it stays text
+                while b > a + 1 and token[b - 1].c in ".,;:" and token[b - 2].c != "\ufffd":
+                    b -= 1
+                runs.append(self._math_image(page, pno, r, token[a:b], [r]))
+                for x in build_runs(token[b:]):
+                    add_run(runs, x["t"], x["s"])
+                if j < len(chars) and not chars[j].c.isspace():
+                    add_run(runs, " ", "")
+            else:
+                for x in build_runs(token):
+                    add_run(runs, x["t"], x["s"])
+                if j < len(chars) and not chars[j].c.isspace() and not token[-1].c.isspace():
+                    add_run(runs, " ", "")
+            k = j
+        return runs
+
     def _math_runs(self, page: pymupdf.Page, pno: int, r: Row) -> list[Run]:
         """The row's runs, with each stretch of scrambled math shown as a small image."""
         chars, runs, k = r.chars, [], 0
@@ -1694,19 +1890,181 @@ class Extractor:
             k = j
         return runs
 
-    def _formula(self, page: pymupdf.Page, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect, name: str) -> Path:
+    def _formula(self, page: pymupdf.Page, pno: int, keep: pymupdf.Rect, view: pymupdf.Rect, name: str,
+                 drop: list[pymupdf.Rect] = ()) -> Path:
         """A formula as set: vector glyphs (SVG) drawn later in the text's own colour, so
         it reads on any background; a picture where the page is turned."""
         if page.rotation == 0:
             path = self.img_dir / f"{name}.svg"
             m = self.p["body_size"]  # room for big glyphs (radicals, sums) whose boxes reach out
-            path.write_text(vector_snippet(self.doc, pno, (keep | view) + (-m, -m, m, m), view))
+            path.write_text(vector_snippet(self.doc, pno, (keep | view) + (-m, -m, m, m), view, drop))
             return path
         path = self.img_dir / f"{name}.png"
         render_unrotated(page, view, max(self.p["image_dpi"], 300) / 72, 0).save(path)
         return path
 
-    def _math_image(self, page: pymupdf.Page, pno: int, r: Row, chars: list[Char]) -> Run:
+    def _math_lines(self, page: pymupdf.Page, pno: int, rows: list[Row], kinds: dict) -> list[Row]:
+        """A line that is all math, with glyphs the PDF does not decode ("(c) Σ_{j=1}^{k-1}
+        v_j < x ≤ Σ_{j=1}^k v_j", an exercise of Writing p273), which the PDF hands over
+        as several rows: its limits, scripts and big delimiters. They make one image on
+        the line; a list item's mark stays text. Returns the rows taken in."""
+        def content(r: Row) -> int:
+            """Where the math starts: after an item's mark and the plain words before it
+            ("3. (Summation.) Set sum ← Σ…")."""
+            k, chars, first, words = 0, r.chars, True, 0
+            while k < len(chars) and words <= 3:
+                while k < len(chars) and chars[k].c.isspace():
+                    k += 1
+                e = k
+                while e < len(chars) and not chars[e].c.isspace():
+                    e += 1
+                word = chars[k:e]
+                plain_word = sum(c.c.isalpha() for c in word) >= 2 and not any(
+                    c.c == "\ufffd" or MATH_FONT.search(c.font) or c.font in self.raw_math
+                    or not (c.c.isalnum() or c.c in "().,:;") for c in word)
+                mark = first and (is_item(r) or re.fullmatch(r"\(?\w{1,3}[.)]", "".join(c.c for c in word)))
+                if not (plain_word or mark):
+                    return k
+                k, first, words = e, False, words + (not mark)
+            return len(chars)  # running text, not a line of math
+        if not any("\ufffd" in r.text for r in rows):
+            return []
+        def piece(s_: Row) -> bool:
+            return s_.horizontal and kinds.get(id(s_)) in ("body", "small") and not is_item(s_) \
+                and not PROSE_WORD.search(s_.text) and s_.size <= 1.05 * self.p["body_size"]
+        lines = [r for r in rows if r.horizontal and kinds.get(id(r)) in ("body", "item", "small")
+                 and r.size >= 0.9 * self.p["body_size"] and content(r) < len(r.chars)
+                 and sum(c.c.isalnum() for c in r.chars[content(r):]) >= 2
+                 and not PROSE_WORD.search("".join(c.c for c in r.chars[content(r):]))]
+        bars = [pymupdf.Rect(d["rect"]) for d in page.get_drawings()
+                if d["rect"].height <= 1.2 and 2 < d["rect"].width < 120]
+        hosts = lines
+        def start(h: Row) -> float:  # a big delimiter may open the line a little to the left
+            k = content(h)
+            return max(h.chars[k - 1].x1 if k else h.x0 - h.size, h.chars[k].x0 - h.size)
+        owner: dict[int, Row] = {}
+        for s_ in rows:
+            if s_ in hosts or not piece(s_):
+                continue
+            mid = (s_.y0 + s_.y1) / 2
+            for b in bars:  # a numerator or denominator goes with the line of its bar
+                if b.x0 < s_.x1 and b.x1 > s_.x0 and (0 <= s_.y0 - b.y1 < 0.8 * s_.size
+                                                       or 0 <= b.y0 - s_.y1 < 0.8 * s_.size):
+                    mid = b.y0
+                    break
+            near = [(abs(mid - (h.y0 + h.y1) / 2), h) for h in hosts
+                    if h.y0 - 0.6 * h.size < mid < h.y1 + 0.6 * h.size
+                    and s_.x0 >= start(h) and s_.x0 < h.x1 + 6 * h.size]
+            if near:
+                owner[id(s_)] = min(near, key=lambda t: t[0])[1]
+        taken: list[Row] = []
+        for h in hosts:
+            pieces = [s_ for s_ in rows if owner.get(id(s_)) is h]
+            if "\ufffd" not in h.text and not any("\ufffd" in s_.text for s_ in pieces):
+                continue  # decoded math: text says it
+            k = content(h)
+            body = [c for c in h.chars[k:]] + [c for s_ in pieces for c in s_.chars if not c.c.isspace()]
+            runs: list[Run] = []
+            for x in build_runs(h.chars[:k]):
+                add_run(runs, x["t"], x["s"])
+            runs.append(self._math_image(page, pno, h, body, rows))
+            h.runs = runs
+            taken += pieces
+        return taken
+
+    def _stacked_scripts(self, page: pymupdf.Page, pno: int, rows: list[Row], kinds: dict) -> list[Row]:
+        """Limits stacked over and under a line's big operator ("Σ" with "n" above and
+        "i=1" below, Writing p135) come out as rows of their own, scattered into the
+        text. Where a line has such small rows right above or below it, the math around
+        them, with them, becomes one inline image on that line (text cannot say a sum
+        with its limits). Returns the rows taken in."""
+        taken: list[Row] = []
+        hosts = [r for r in rows if r.horizontal and kinds.get(id(r)) in ("body", "item")
+                 and len(r.text.strip()) > 3]
+        def gap(s: Row, h: Row) -> float | None:  # how far a small row sits over or under a line
+            if not (s is not h and s.horizontal and kinds.get(id(s)) in ("small", "body")
+                    and s.size < 0.85 * h.size and len(s.text.strip()) <= 8 and not PROSE_WORD.search(s.text)
+                    and s.x0 >= h.x0 - 2 and s.x1 <= h.x1 + 2):
+                return None
+            for d in (h.y0 - s.y1, s.y0 - h.y1):
+                if -0.35 * h.size <= d < 0.25 * h.size:
+                    return abs(d + 0.35 * h.size)
+            return None
+        bars = [pymupdf.Rect(d["rect"]) for d in page.get_drawings()
+                if d["rect"].height <= 1.2 and 2 < d["rect"].width < 120]
+        def anchored(s_: Row, h: Row) -> bool:
+            """Over or under a big operator of the line, or a fraction bar set in it."""
+            ops = any(c.x1 > s_.x0 - 1 and c.x0 < s_.x1 + 1 and (c.c in BIG_OPERATORS or c.c == "\ufffd"
+                                                                  or (MATH_FONT.search(c.font) and "EX" in c.font.upper()))
+                      for c in h.chars)
+            bar = any(h.y0 < b.y0 < h.y1 and b.x1 > s_.x0 and b.x0 < s_.x1 for b in bars)
+            return ops or bar
+        best: dict[int, Row] = {}
+        for s_ in rows:
+            found = [(g, h) for h in hosts if (g := gap(s_, h)) is not None and anchored(s_, h)]
+            if found:
+                best[id(s_)] = min(found, key=lambda t: t[0])[1]
+        for h in hosts:
+            near = [s_ for s_ in rows if best.get(id(s_)) is h]
+            if not near:
+                continue
+            chars = h.chars
+            def prose(k: int) -> bool:  # a plain word of two letters or more: text, not math
+                a = k
+                while a > 0 and chars[a - 1].c.isalpha():
+                    a -= 1
+                b = k
+                while b + 1 < len(chars) and chars[b + 1].c.isalpha():
+                    b += 1
+                word = chars[a:b + 1]
+                return len(word) >= 2 and all(c.c.isalpha() and c.style in ("", "b") for c in word) \
+                    and not any(MATH_FONT.search(c.font) or c.font in self.raw_math for c in word)
+            spans = []
+            for sat in near:
+                inside = [k for k, c in enumerate(chars) if c.x1 > sat.x0 - 1 and c.x0 < sat.x1 + 1]
+                if not inside:
+                    continue
+                a, b = min(inside), max(inside)
+                while a > 0 and not prose(a - 1) and not (chars[a - 1].c == " " and a > 1 and prose(a - 2)):
+                    a -= 1
+                while b + 1 < len(chars) and not prose(b + 1) \
+                        and not (chars[b + 1].c == " " and b + 2 < len(chars) and prose(b + 2)):
+                    b += 1
+                spans.append([a, b, [sat]])
+            if not spans:
+                continue
+            spans.sort(key=lambda sp: (sp[0], sp[1]))
+            merged = [spans[0]]
+            for sp in spans[1:]:
+                if sp[0] <= merged[-1][1] + 1:
+                    merged[-1][1] = max(merged[-1][1], sp[1])
+                    merged[-1][2] += sp[2]
+                else:
+                    merged.append(sp)
+            if is_item(h):  # the item's mark stays text
+                lead = len(h.text) - len(h.text.lstrip())
+                mark = next((k for k in range(lead, len(chars)) if chars[k].c == " "), 0)
+                for sp in merged:
+                    sp[0] = max(sp[0], mark + 1)
+            runs: list[Run] = []
+            at = 0
+            for a, b, sats in merged:
+                while a <= b and chars[a].c == " ":
+                    a += 1
+                for x in build_runs(chars[at:a]):
+                    add_run(runs, x["t"], x["s"])
+                body = chars[a:b + 1] + [c for s_ in sats for c in s_.chars if not c.c.isspace()]
+                runs.append(self._math_image(page, pno, h, body))
+                at = b + 1
+            for x in build_runs(chars[at:]):
+                add_run(runs, x["t"], x["s"])
+            h.runs = runs
+            for _, _, sats in merged:
+                taken += sats
+        return taken
+
+    def _math_image(self, page: pymupdf.Page, pno: int, r: Row, chars: list[Char],
+                    others: list[Row] = ()) -> Run:
         def ink(c: Char) -> pymupdf.Rect:  # the font's full height reaches into the lines around
             if not c.base or SYMBOL_FONT.search(c.font) and "EX" in c.font.upper():
                 return pymupdf.Rect(c.x0, c.y0, c.x1, c.y1)  # big delimiters and radicals
@@ -1720,7 +2078,12 @@ class Extractor:
         keep = pymupdf.Rect(marks[0].x0, marks[0].y0, marks[0].x1, marks[0].y1)
         for c in marks[1:]:
             keep |= pymupdf.Rect(c.x0, c.y0, c.x1, c.y1)
-        path = self._formula(page, pno, keep | box, box, f"p{pno:03d}-m{self.math_images}")
+        mine = {id(c) for c in chars}
+        drop = [pymupdf.Rect(m_.x0 + 0.3 * (m_.x1 - m_.x0), m_.base - 0.3 * m_.size, m_.x1 - 0.3 * (m_.x1 - m_.x0), m_.base - 0.2 * m_.size)
+                for o in others for m_ in o.chars
+                if id(m_) not in mine and m_.base and not m_.c.isspace()
+                and box.intersects(pymupdf.Rect(m_.x0, m_.y0, m_.x1, m_.y1))]
+        path = self._formula(page, pno, keep | box, box, f"p{pno:03d}-m{self.math_images}", drop)
         self.math_images += 1
         self.stats["math_images"] += 1
         em = self.p["body_size"]
@@ -1800,7 +2163,8 @@ class Extractor:
         path = self.img_dir / f"p{pno:03d}-turned.png"
         pix.save(path)
         self.stats["turned_tables"] += 1
-        return [Figure(region.y0, [{"src": f"images/{path.name}", "w": pix.width, "h": pix.height}],
+        return [Figure(region.y0, [{"src": f"images/{path.name}", "w": pix.width, "h": pix.height,
+                                    "page": pno, "box": [round(v, 1) for v in region]}],
                        caption, y1=region.y1)]
 
     def _turned_table(self, pno: int, page: pymupdf.Page, region: pymupdf.Rect) -> dict | None:
@@ -1934,8 +2298,32 @@ class Extractor:
             zoom = self.p["image_dpi"] / 72
             hide = furniture_in(self.furniture, region)
             pix = render_without(page, region, zoom, rotate, hide)
+            for _ in range(CROP_ROUNDS):  # a drawing that runs into an edge of its crop was cut there
+                cut = ink_edges(pix)
+                if not cut or path.name in self.crop_overrides:
+                    break
+                reach = widen(region, image_to_page_edges({e: CROP_STEP for e in cut}, rotate), [],
+                              unrotated_rect(page))
+                labels = [j for j, r in enumerate(rows) if j not in consumed and r.horizontal
+                          and pymupdf.Rect(r.bbox).intersects(reach) and not self._is_body_text(r, region)
+                          and self._kind_size(r) != "body"]
+                for j in labels:  # a label the lines run up to ("Experiment objective" over its arrows)
+                    consumed.add(j)
+                wider = region | pymupdf.Rect(rows[labels[0]].bbox) if labels else region
+                for j in labels[1:]:
+                    wider |= pymupdf.Rect(rows[j].bbox)
+                if labels:
+                    wider = (wider + (-4, -4, 4, 4)) & unrotated_rect(page)
+                else:
+                    wider = self._widen_crop(page, region, {e: CROP_STEP for e in cut}, rotate, rows)
+                if wider == region:
+                    break  # nothing beyond the edge: the ink only reaches it
+                region = wider
+                hide = furniture_in(self.furniture, region)
+                pix = render_without(page, region, zoom, rotate, hide)
             pix.save(path)
-            figures.append(Figure(region.y0, [{"src": f"images/{path.name}", "w": pix.width, "h": pix.height}],
+            figures.append(Figure(region.y0, [{"src": f"images/{path.name}", "w": pix.width, "h": pix.height,
+                                               "page": pno, "box": [round(v, 1) for v in region]}],
                                   caption, y1=region.y1))
         return figures
 
@@ -2007,6 +2395,10 @@ class Extractor:
             for col, chars in parts.items():
                 if "".join(c.c for c in chars).strip():
                     cell_lines[band][col].append(chars)
+        # each column's measure: its right rule, less the padding the text keeps from its left rule
+        pads = [min((chars[0].x0 for band in cell_lines for chars in band[j] if chars), default=xs[j]) - xs[j]
+                 for j in range(ncol)]
+        col_right = [xs[j + 1] - max(pads[j], 0) for j in range(ncol)]
         out_rows = []
         for i in range(nrow):
             cells = []
@@ -2019,7 +2411,8 @@ class Extractor:
                         add_run(runs, x["t"], x["s"])
                     if n + 1 < len(lines):  # a wrapped line keeps the space it broke at, or goes on in lower case
                         nxt = "".join(c.c for c in lines[n + 1]).lstrip()
-                        wrapped = text != text.rstrip() or text.rstrip().endswith("-") or nxt[:1].islower()
+                        wrapped = text != text.rstrip() or text.rstrip().endswith("-") or nxt[:1].islower() \
+                            or not _word_fits(chars, lines[n + 1], col_right[j])
                         if text.rstrip().endswith("-") and wrapped:
                             runs[-1]["t"] = runs[-1]["t"].rstrip()
                         elif wrapped:
@@ -2077,7 +2470,7 @@ class Extractor:
 
 
 def extract(pdf_path: Path, params: dict, overrides: dict, out_dir: Path,
-            drop_filler: bool = False) -> tuple[dict, list[dict]]:
+            drop_filler: bool = True) -> tuple[dict, list[dict]]:
     doc, review = Extractor(pdf_path, params, overrides, out_dir, drop_filler).run()
     for sec in doc["sections"]:
         for b in sec["blocks"]:
@@ -2085,6 +2478,8 @@ def extract(pdf_path: Path, params: dict, overrides: dict, out_dir: Path,
             b.pop("_y1", None)
             b.pop("_size", None)
     _apply_replacements(doc, overrides.get("text_replace", []))
+    pages = params.get("excerpt_of", {}).get("pages")
+    boundaries.apply(doc, overrides.get("boundaries", {}), (lambda pno: pages[pno]) if pages else None)
     _demote_refs(doc)
     review += _heading_case(doc, overrides.get("heading_case", {}))
     return doc, review

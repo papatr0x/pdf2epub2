@@ -21,6 +21,7 @@ pdf2epub-review = "pdf2epub.cli:review_main"
 pdf2epub-build = "pdf2epub.cli:build_main"
 pdf2epub-validate = "pdf2epub.cli:validate_main"
 pdf2epub-excerpts = "pdf2epub.excerpts:main"
+pdf2epub-compare = "pdf2epub.compare:main"
 pdf2epub-assist = "pdf2epub.cli:assist_main"
 
 [build-system]

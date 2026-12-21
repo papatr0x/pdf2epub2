@@ -25,25 +25,68 @@ def hyphen_case(key: str, context: str) -> dict:
     return {"type": "hyphen", "key": key, "context": context, "default": "join"}
 
 
+class ChoiceModel(FakeModel):
+    """Picks ``choose`` in the spelling question, whatever its order; yes/no as given."""
+
+    def __init__(self, choose: str | None, replies: dict[str, str] | None = None):
+        super().__init__(replies or {})
+        self.choose = choose
+
+    def ask(self, prompt: str, images=None, max_tokens: int = 60) -> str:
+        if "Answer A or B" in prompt:
+            if self.choose is None:
+                return "I am not sure."
+            a = prompt.split('(A) "')[1].split('"')[0]
+            return "The usual English spelling is **(A" if a == self.choose else "**(B)**"
+        return super().ask(prompt, images, max_tokens)
+
+
 class Hyphens(unittest.TestCase):
-    def test_decided_only_when_both_questions_agree(self):
+    def test_keep_when_the_hyphened_spelling_is_picked_both_ways(self):
+        case = hyphen_case("the-art", "…about the state-of-the-|art should…")
+        self.assertEqual(hyphen_answer(ChoiceModel("state-of-the-art"), case), "keep")
+
+    def test_join_needs_the_yes_no_questions_too(self):
+        # "countercyclical" was picked for the book's "counter-cyclical"; the yes/no
+        # questions say yes to both spellings, so the case stays open
+        case = hyphen_case("counter-cyclical", "…a counter-|cyclical policy…")
+        both = {'"countercyclical"': "Yes", '"counter-cyclical"': "Yes"}
+        self.assertIsNone(hyphen_answer(ChoiceModel("countercyclical", both), case))
         case = hyphen_case("trans-lations", "…synthesize the trans-|lations into…")
-        both = {'"translations"': "Yes", '"trans-lations"': "No"}
-        self.assertEqual(hyphen_answer(FakeModel(both), case), "join")
-        keep = {'"metaanalysts"': "no", '"meta-analysts"': "yes."}
-        self.assertEqual(hyphen_answer(FakeModel(keep), hyphen_case("meta-analysts", "…for meta-|analysts, as…")), "keep")
-        unsure = {'"translations"': "Yes", '"trans-lations"': "Yes"}
-        self.assertIsNone(hyphen_answer(FakeModel(unsure), case))
+        sure = {'"translations"': "Yes", '"trans-lations"': "No"}
+        self.assertEqual(hyphen_answer(ChoiceModel("translations", sure), case), "join")
+
+    def test_no_pick_is_no_answer(self):
+        self.assertIsNone(hyphen_answer(ChoiceModel(None), hyphen_case("sub-groups", "…between sub-|groups of…")))
+
+    def test_page_image_only_when_the_words_leave_it_open(self):
+        class PageModel(ChoiceModel):  # unsure on the words; sure with the page in view
+            def __init__(self):
+                super().__init__(None)
+                self.images = []
+
+            def ask(self, prompt, images=None, max_tokens=60):
+                self.images.append(images)
+                self.choose = "sub-groups" if images else None
+                return super().ask(prompt, images, max_tokens)
+        model = PageModel()
+        case = hyphen_case("sub-groups", "…between sub-|groups of…")
+        self.assertEqual(hyphen_answer(model, case, "page.png"), "keep")
+        self.assertEqual(model.images, [None, None, ["page.png"], ["page.png"]])
+        sure = ChoiceModel("state-of-the-art")
+        self.assertEqual(hyphen_answer(sure, hyphen_case("the-art", "…state-of-the-|art…"), "page.png"), "keep")
 
     def test_words_are_asked_as_printed(self):
         """The prompt carries the printed halves (case kept), not the lowercase key."""
         case = hyphen_case("kun-schak", "…led by Leopold Kun-|schak, promoted…")
-        model = FakeModel({'"Kunschak"': "yes", '"Kun-schak"': "no"})
+        model = ChoiceModel("Kunschak", {'"Kunschak"': "yes", '"Kun-schak"': "no"})
         self.assertEqual(hyphen_answer(model, case), "join")
+        case = hyphen_case("nondefect-prone", "…‘defect-prone/nondefect-|prone’ functional…")
+        self.assertEqual(hyphen_answer(ChoiceModel("nondefect-prone"), case), "keep")
 
     def test_hand_decisions_win(self):
         overrides = {"hyphenation": {"trans-lations": "keep"}}
-        model = FakeModel({'"translations"': "yes", '"trans-lations"': "no"})
+        model = ChoiceModel("translations", {'"translations"': "yes", '"trans-lations"': "no"})
         asked = decide([hyphen_case("trans-lations", "…the trans-|lations…")], overrides, "Book", model)
         self.assertEqual(asked, [])
         self.assertEqual(overrides["hyphenation"]["trans-lations"], "keep")
@@ -240,3 +283,24 @@ class CropRendering(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BreakImage(unittest.TestCase):
+    def test_lines_around_the_break_are_pictured(self):
+        import tempfile
+
+        import pymupdf
+
+        from pdf2epub.assist import break_image
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=600)
+        for k, line in enumerate(["a line before the break comes", "the readers of both sub-",
+                                  "groups said so in the end", "and a line after it"]):
+            page.insert_text((50, 100 + 12 * k), line, fontname="tiro", fontsize=10)
+        tmp = Path(tempfile.mkdtemp())
+        doc.save(tmp / "b.pdf")
+        case = dict(hyphen_case("sub-groups", "…both sub-|groups said…"), page=0)
+        out = break_image(tmp / "b.pdf", case, tmp / "b.png")
+        self.assertEqual(out, str(tmp / "b.png"))
+        self.assertTrue((tmp / "b.png").exists())
+        self.assertIsNone(break_image(tmp / "b.pdf", dict(case, page=None), tmp / "c.png"))

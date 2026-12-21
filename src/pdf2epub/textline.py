@@ -234,6 +234,8 @@ def page_rows(page: pymupdf.Page, aliases: dict[str, str] | None = None) -> list
             chars = _drop_fake_spaces(_merge_accents(chars, direction), direction)
             if any(not c.c.isspace() for c in chars):
                 lines.append(Row(chars, direction))
+    _inline_fractions(page, lines)
+    lines = [r for r in lines if any(not c.c.isspace() for c in r.chars)]
     rows = _merge_same_baseline([r for r in lines if r.horizontal]) + [r for r in lines if not r.horizontal]
     for row in rows:
         if row.horizontal:
@@ -243,6 +245,55 @@ def page_rows(page: pymupdf.Page, aliases: dict[str, str] | None = None) -> list
         row.runs = _build_runs(row.chars)
     rows.sort(key=lambda r: (round(r.y0), r.x0))
     return rows
+
+
+INLINE_FRACTION = 0.85  # numerator and denominator smaller than the line's text by this
+
+
+def _inline_fractions(page: pymupdf.Page, lines: list[Row]) -> None:
+    """A fraction stacked inside a line of text (Tao p30: "the fact that 1/1 + 1/2 + 1/3
+    + · · · + (1/p − 1) = 0") becomes "1/2" on the line, at the bar's place: its small
+    numerator and denominator, set above and below a short bar, would otherwise scatter
+    into the line and the rows around it. A display fraction, set at full size, is left
+    to the display equations."""
+    chars = [(row, c) for row in lines if row.horizontal for c in row.chars if not c.c.isspace()]
+    if not chars:
+        return
+    bars = [pymupdf.Rect(d["rect"]) for d in page.get_drawings()
+            if d["rect"].height <= 1.2 and 2 < d["rect"].width < 40]
+    for bar in bars:
+        y = (bar.y0 + bar.y1) / 2
+        line = [c for _, c in chars if c.y0 < y < c.y1 and not bar.x0 - 1 <= (c.x0 + c.x1) / 2 <= bar.x1 + 1
+                and abs((c.x0 + c.x1) / 2 - (bar.x0 + bar.x1) / 2) < 60]
+        if not line:
+            continue
+        small = INLINE_FRACTION * max(c.size for c in line)  # a display fraction is set at full size
+        within = [(row, c) for row, c in chars if bar.x0 - 1 <= (c.x0 + c.x1) / 2 <= bar.x1 + 1 and c.size <= small]
+        num = [(row, c) for row, c in within if y - 1.2 * c.size < c.base <= y + 1]
+        den = [(row, c) for row, c in within if y - 1 <= c.y0 + 0.2 * (c.y1 - c.y0) and c.base < y + 1.5 * c.size
+               and all(c is not n for _, n in num)]
+        if not num or not den:
+            continue
+        near = [c for _, c in num + den] + line
+        if any(ch == "\ufffd" or ord(ch) < 32 for c in near for ch in c.c):
+            continue  # math the PDF scrambles: left to the formula images
+        host = max((c for c in line), key=lambda c: c.size)
+        top = sorted((c for _, c in num), key=lambda c: c.x0)
+        bottom = sorted((c for _, c in den), key=lambda c: c.x0)
+        for row, c in num + den:
+            row.chars = [x for x in row.chars if x is not c]
+        def part(cs: list[Char]) -> str:  # "n(n + 1) + 1" over "2" reads "(n(n + 1) + 1)/2"
+            t = "".join(c.c for c in cs).strip()
+            return f"({t})" if re.search(r"[\s+\-−±×·=<>]", t) else t
+        text = part(top) + "/" + part(bottom)
+        step = (bar.x1 - bar.x0) / len(text)
+        made = [Char(ch, bar.x0 + k * step, host.y0, bar.x0 + (k + 1) * step, host.y1, host.size,
+                     (top + bottom)[min(k, len(top + bottom) - 1)].font if ch != "/" else host.font,
+                     host.flags & ~FLAG_SUPERSCRIPT, host.base)
+                for k, ch in enumerate(text)]
+        hrow = next(row for row, c in chars if c is host)
+        hrow.chars = sorted(hrow.chars + made, key=lambda c: c.x0)
+        chars = [(row, c) for row in lines if row.horizontal for c in row.chars if not c.c.isspace()]
 
 
 def _implicit_spaces(chars: list[Char]) -> list[Char]:

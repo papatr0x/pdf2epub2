@@ -121,7 +121,7 @@ def convert(entry: dict) -> Path:
     p = Paths(ROOT / f"{slugify(Path(entry['pdf']).stem)}.pdf", ROOT / "out")
     if not p.pdf.exists():
         sys.exit(f"error: {p.pdf} not found: run `pdf2epub-excerpts make` first")
-    stage_extract(p, entry.get("drop_filler_pages", False))
+    stage_extract(p, entry.get("drop_filler_pages", True))
     stage_review(p)
     stage_build(p)
     stage_validate(p)

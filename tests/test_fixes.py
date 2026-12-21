@@ -12,6 +12,18 @@ from pdf2epub.extract import Extractor, _insert_run
 from pdf2epub.model import plain
 
 
+def join_parts(first: str, second: str, compounds: dict) -> str:
+    """As join, with the book's hyphenated compounds: their parts count as compound openers."""
+    ex = Extractor.__new__(Extractor)
+    ex.stats, ex.review = Counter(), {}
+    ex.vocab = Counter(compounds)
+    ex.compound_parts = Counter(p for w in compounds for p in w.split("-"))
+    ex.hyphen_overrides, ex.suffixes, ex.soft_breaks = {}, set(), False
+    runs = [{"t": first, "s": ""}]
+    ex._append_line_raw(runs, [{"t": second, "s": ""}])
+    return plain(runs)
+
+
 def join(first: str, second: str, vocab: dict | None = None, soft: bool = False) -> str:
     """Text of two consecutive lines joined the way paragraphs are built."""
     ex = Extractor.__new__(Extractor)
@@ -47,6 +59,22 @@ class LineJoining(unittest.TestCase):
     def test_real_hyphen_kept_in_a_book_with_soft_breaks(self):
         self.assertEqual(join("a child-", "initiated activity", soft=True), "a child-initiated activity")
         self.assertEqual(join("a child-", "initiated activity", soft=False), "a childinitiated activity")
+
+    def test_unattested_compound_keeps_its_hyphen(self):
+        # Experimentation: "meta-|analysts", "nondefect-|prone" were joined into non-words;
+        # neither spelling is in the book, but a part is a word of its own
+        self.assertEqual(join("the meta-", "analysts agree", {"analysts": 3}), "the meta-analysts agree")
+        ex_parts = join_parts("the meta-", "analysts agree", {"meta-analysis": 4})
+        self.assertEqual(ex_parts, "the meta-analysts agree")  # "meta" opens other compounds
+        self.assertEqual(join("state-of-the-", "art methods", {"art": 1, "the": 50}),
+                         "state-of-the-art methods")
+        self.assertEqual(join("the ter-", "ritories", {}), "the territories")  # no part known: one word split
+        # Experimentation: "ad-|ministrative" in a table cell; "ad" is a word, "ministrative" is not
+        self.assertEqual(join_parts("or ad-", "ministrative tasks", {"ad": 2, "post-ad": 1}), "or administrative tasks")
+
+    def test_suspended_hyphen_keeps_its_space(self):
+        # Experimentation p220: "both over-|and underestimates" came out "overand"
+        self.assertEqual(join("both over-", "and underestimates"), "both over- and underestimates")
 
     def test_hyphen_followed_by_stray_space(self):
         self.assertEqual(join("the post- ", "1945 order"), "the post-1945 order")
@@ -201,6 +229,20 @@ class RunInTerms(unittest.TestCase):
         self.assertEqual(runin_term(self.spaced("Knowledgeable?", "Linux is the successor")), "Knowledgeable?")
         self.assertEqual(runin_term(self.spaced("Risk aware? (And not a risk-taker.)", "A parallel test period is not necessary due to")),
                          "Risk aware? (And not a risk-taker.)")
+
+    def test_term_in_another_style_needs_no_stop(self):
+        """Writing p180: "Record   something...", "Inform   someone...": the term is set in
+        bold italic with no full stop; the lines ran together into one paragraph."""
+        from pdf2epub.extract import runin_term
+        from pdf2epub.textline import Char, Row, build_runs
+        term, text = "Record", "something (an event? a decision?), perhaps just for yourself"
+        chars = [Char(c, 54 + k * 5, 0, 54 + (k + 1) * 5, 10, 10, "Times-BoldItalic", 6, 10) for k, c in enumerate(term)]
+        x = chars[-1].x1 + 12
+        chars += [Char(c, x + k * 5, 0, x + (k + 1) * 5, 10, 10, "Times-Roman", 4, 10) for k, c in enumerate(text)]
+        row = Row(chars, (1.0, 0.0))
+        row.runs = build_runs(chars)
+        self.assertEqual(runin_term(row), "Record")
+        self.assertEqual(runin_term(self.spaced("Record", text)), "")  # same style, no stop: not a term
 
     def test_no_term_in_running_text(self):
         from pdf2epub.extract import runin_term
