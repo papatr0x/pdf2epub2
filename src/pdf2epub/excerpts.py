@@ -1,6 +1,6 @@
 """Excerpts: the hard pages of each book, for fast regression checks.
 
-Converting whole books to check a change is slow. ``tests/excerpts.json`` lists, per
+Converting whole books to check a change is slow. ``local/excerpts.json`` (kept out of git) lists, per
 book, the pages that exercise a hard or once-broken case. This module copies those
 pages, unchanged, from the original PDF into ``excerpts/<book>.pdf`` and converts that
 instead.
@@ -32,7 +32,7 @@ import pymupdf
 
 from pdf2epub.model import plain, read_json, slugify, write_json
 
-CASES = Path("tests/excerpts.json")
+CASES = Path("local/excerpts.json")  # not in git: it names the books (see tests/excerpts.example.json)
 ROOT = Path("excerpts")
 ROMAN = set("ivxlc")
 

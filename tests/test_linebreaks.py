@@ -29,7 +29,7 @@ class LineBreakKind(unittest.TestCase):
     def test_kinds(self):
         self.assertEqual(boundaries.line_break("may be reproduced,", "stored in a system"), "sentence")
         self.assertEqual(boundaries.line_break("Department of Computing", "and Information Systems"), "sentence")
-        self.assertEqual(boundaries.line_break("‘Preface sur l’Utilite des", "Mathematiques et la Physique’"),
+        self.assertEqual(boundaries.line_break("‘Essai sur l’art des", "machines et la physique’"),
                          "sentence")
         self.assertEqual(boundaries.line_break(
             "All rights are reserved by the Publisher, whatever the material.", "The use of names"), "paragraph")
@@ -46,39 +46,39 @@ class CopyrightPage(unittest.TestCase):
         return [plain(g["runs"]) for g in _groups(rows, join_lines=False, right=right or rows[0].x1 + 1)]
 
     def test_sentence_running_on_is_joined(self):
-        # Tao: "No part of this publication may be reproduced, / stored in a retrieval system, ..."
+        # book B: "No part of this publication may be reproduced, / stored in a retrieval system, ..."
         out = self.groups(["All rights reserved. No part of this may be reproduced,",
                            "stored in a retrieval system, or transmitted"])
         self.assertEqual(out, ["All rights reserved. No part of this may be reproduced, stored in a retrieval "
                                "system, or transmitted"])
 
     def test_address_lines_stay_apart_except_where_they_run_on(self):
-        # Writing: "Department of Computing / and Information Systems" is one line of the address
-        out = self.groups(["Justin Zobel", "Department of Computing", "and Information Systems", "Australia"])
-        self.assertEqual(out, ["Justin Zobel\nDepartment of Computing and Information Systems\nAustralia"])
+        # book E: "Department of Computing / and Information Systems" is one line of the address
+        out = self.groups(["Jane Example", "Department of Computing", "and Information Systems", "Australia"])
+        self.assertEqual(out, ["Jane Example\nDepartment of Computing and Information Systems\nAustralia"])
 
     def test_long_line_closing_a_sentence_ends_a_paragraph(self):
-        # Springer: "...reserved by the Publisher, whether ... / The use of general names..." in one <p>
+        # one publisher: "...reserved by the Publisher, whether ... / The use of general names..." in one <p>
         out = self.groups(["are reserved by the publisher, whatever the material is.",
                            "The use of general names does not imply anything."])
         self.assertEqual(len(out), 2)
 
     def test_record_field_ending_a_wrapped_line_ends_a_paragraph(self):
-        # Tools' CIP record: "Title: ... / Elena Bodrova & Deborah Leong." then "Description: ..."
-        out = self.groups(["Title: Tools of the mind : the approach to early childhood /",
-                           "Elena Bodrova & Deborah Leong.",
+        # book C's CIP record: "Title: ... / Ann Author & Beth Writer." then "Description: ..."
+        out = self.groups(["Title: Ways of the mind : an approach to early teaching /",
+                           "Ann Author & Beth Writer.",
                            "Description: Third edition."], right=None)  # the first line fills the measure
-        self.assertEqual(out[0], "Title: Tools of the mind : the approach to early childhood / Elena Bodrova & "
-                                 "Deborah Leong.")
+        self.assertEqual(out[0], "Title: Ways of the mind : an approach to early teaching / Ann Author & "
+                                 "Beth Writer.")
         self.assertEqual(len(out), 2)
 
 
 class TableCell(unittest.TestCase):
     def test_wrapped_sentences_in_a_cell_are_joined(self):
-        # Tools p202: "Children play roles ... rules for action. / Children may play several roles at"
+        # book C p202: "Children play roles ... rules for action. / Players may take several parts at"
         # was kept as a line break, read as the next item of a list in the cell
-        lines = ["Children play roles that have specific", "characteristics or rules for action.",
-                 "Children may play several roles at", "once."]
+        lines = ["Players take parts that have specific", "characteristics or rules for action.",
+                 "Players may take several parts at", "once."]
         edge = 155 + max(pymupdf.get_text_length(t, fontsize=9) for t in lines) + 6  # 5 pt inside its rules
         doc = pymupdf.open()
         page = doc.new_page(width=300, height=200)
@@ -101,7 +101,7 @@ class TableCell(unittest.TestCase):
 
 class Attribution(unittest.TestCase):
     def test_attribution_breaking_inside_a_title_is_joined(self):
-        # Tao's epigraph: "..., 1729, ‘Preface sur l’Utilite des / Mathematiques et la Physique’"
+        # book B's epigraph: "..., 1729, ‘Essai sur l’art des / machines et la physique’"
         words, quote, cur = ("The quotation runs in smaller type, set in from both margins, and says what "
                              "it says " * 4).split(), [], ""
         for w in words:  # justified-left at 8 pt between 80 and 320
@@ -111,13 +111,13 @@ class Attribution(unittest.TestCase):
             else:
                 cur = (cur + " " + w).strip()
         quote.append((80, cur, 8))
-        attrib = ["Fontenelle, 1729, Preface sur Utilite des", "Mathematiques et la Physique"]
+        attrib = ["Author, 1801, Essai sur art des", "machines et la physique"]
         right = max(x + pymupdf.get_text_length(t, FONT, 8) for x, t, _ in quote)
         lines = [(right - pymupdf.get_text_length(t, FONT, 8), t, 8) for t in attrib]
         page = body()[:12] + [(LEFT, None)] + quote + lines + [(LEFT, None)] + body()[:12]
         doc = convert([body()[:40], page])
         found = [plain(b["runs"]) for s in doc["sections"] for b in s["blocks"] if b.get("cls") == "attrib"]
-        self.assertEqual(found, ["Fontenelle, 1729, Preface sur Utilite des Mathematiques et la Physique"])
+        self.assertEqual(found, ["Author, 1801, Essai sur art des machines et la physique"])
 
     def test_name_over_a_title_keeps_its_break(self):
         quote = [(80, "A short quotation set in smaller type, in from both margins,", 8),
@@ -135,7 +135,7 @@ if __name__ == "__main__":
 
 
 class FigureCrop(unittest.TestCase):
-    """A drawing that runs into an edge of its crop was cut there (Experimentation
+    """A drawing that runs into an edge of its crop was cut there (book D
     Fig. 6.1: the lines up to "Experiment objective" were cut, the label left in the text)."""
 
     def pix(self, draw):

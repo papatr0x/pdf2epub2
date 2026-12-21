@@ -53,7 +53,7 @@ def line_break(prev: str, nxt: str) -> str | None:
 
 def is_prose(b: dict) -> bool:
     """A paragraph of text: not a heading, an equation, or a line of math with no
-    word in it ("(A1 − Ai) · (A1 − Ai) = 2 − 2A1 · Ai", set full width in Tao)."""
+    word in it ("(A1 − Ai) · (A1 − Ai) = 2 − 2A1 · Ai", set full width in book B)."""
     return b["t"] == "p" and b.get("cls") not in NOT_PROSE and bool(WORD.search(plain(b["runs"])))
 
 

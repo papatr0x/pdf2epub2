@@ -61,7 +61,7 @@ class LineJoining(unittest.TestCase):
         self.assertEqual(join("a child-", "initiated activity", soft=False), "a childinitiated activity")
 
     def test_unattested_compound_keeps_its_hyphen(self):
-        # Experimentation: "meta-|analysts", "nondefect-|prone" were joined into non-words;
+        # book D: "meta-|analysts", "nondefect-|prone" were joined into non-words;
         # neither spelling is in the book, but a part is a word of its own
         self.assertEqual(join("the meta-", "analysts agree", {"analysts": 3}), "the meta-analysts agree")
         ex_parts = join_parts("the meta-", "analysts agree", {"meta-analysis": 4})
@@ -69,11 +69,11 @@ class LineJoining(unittest.TestCase):
         self.assertEqual(join("state-of-the-", "art methods", {"art": 1, "the": 50}),
                          "state-of-the-art methods")
         self.assertEqual(join("the ter-", "ritories", {}), "the territories")  # no part known: one word split
-        # Experimentation: "ad-|ministrative" in a table cell; "ad" is a word, "ministrative" is not
+        # book D: "ad-|ministrative" in a table cell; "ad" is a word, "ministrative" is not
         self.assertEqual(join_parts("or ad-", "ministrative tasks", {"ad": 2, "post-ad": 1}), "or administrative tasks")
 
     def test_suspended_hyphen_keeps_its_space(self):
-        # Experimentation p220: "both over-|and underestimates" came out "overand"
+        # book D p220: "both over-|and underestimates" came out "overand"
         self.assertEqual(join("both over-", "and underestimates"), "both over- and underestimates")
 
     def test_hyphen_followed_by_stray_space(self):
@@ -191,13 +191,13 @@ class TitlePageAuthors(unittest.TestCase):
 
     def test_co_authors_named_on_the_title_page(self):
         from pdf2epub.frontmatter import refine_authors
-        rows = self.rows("Tools of the Mind", "Third Edition", "Elena Bodrova and Deborah Leong")
-        self.assertEqual(refine_authors("Elena Bodrova", rows), ["Elena Bodrova", "Deborah Leong"])
+        rows = self.rows("Ways of the Mind", "Third Edition", "Ann Author and Beth Writer")
+        self.assertEqual(refine_authors("Ann Author", rows), ["Ann Author", "Beth Writer"])
 
     def test_single_author_is_kept(self):
         from pdf2epub.frontmatter import refine_authors
-        rows = self.rows("Solving Mathematical Problems", "Terence Tao", "Oxford and New York")
-        self.assertEqual(refine_authors("Terence Tao", rows), ["Terence Tao"])
+        rows = self.rows("Solving Puzzles", "John Sample", "London and New York")
+        self.assertEqual(refine_authors("John Sample", rows), ["John Sample"])
 
 
 def char_row(text: str, x0: float, width: float = 5.0):
@@ -210,7 +210,7 @@ def char_row(text: str, x0: float, width: float = 5.0):
 
 
 class RunInTerms(unittest.TestCase):
-    """Writing for Computer Science: "Motivation.  Reviews the topic..." with turnover
+    """book E: "Motivation.  Reviews the topic..." with turnover
     lines indented like a new paragraph; each line became its own paragraph."""
 
     def spaced(self, term: str, text: str):
@@ -231,7 +231,7 @@ class RunInTerms(unittest.TestCase):
                          "Risk aware? (And not a risk-taker.)")
 
     def test_term_in_another_style_needs_no_stop(self):
-        """Writing p180: "Record   something...", "Inform   someone...": the term is set in
+        """book E p180: "Record   something...", "Inform   someone...": the term is set in
         bold italic with no full stop; the lines ran together into one paragraph."""
         from pdf2epub.extract import runin_term
         from pdf2epub.textline import Char, Row, build_runs
@@ -252,8 +252,8 @@ class RunInTerms(unittest.TestCase):
 
 class FontAliases(unittest.TestCase):
     def test_scrambled_prefixes_only(self):
-        """Writing for Computer Science names one font anew in every chapter
-        ("Dpwshg…Times-Bold", "Qhwhsb…Times-Bold"); Austria's Sabon-Italic and
+        """book E names one font anew in every chapter
+        ("Dpwshg…Times-Bold", "Qhwhsb…Times-Bold"); book A's Sabon-Italic and
         Sabon-ItalicOsF share metrics but are two styles."""
         from pdf2epub.textline import _scrambled_twins
         self.assertTrue(_scrambled_twins("DpwshgVxmrdvHhftljFcpwwlTimes-Bold", "QhwhsbFgvywtRfqncxNtpqngTimes-Bold"))
@@ -295,7 +295,7 @@ class NoteRefs(unittest.TestCase):
         self.assertEqual([r["s"] for r in sec["blocks"][0]["runs"]], ["", "sup", "ref"])
 
     def test_repeated_number_out_of_sequence_is_an_exponent(self):
-        """Writing for Computer Science, ch. 7: "O(n²)" after note 3 was read as a
+        """book E, ch. 7: "O(n²)" after note 3 was read as a
         second ref to note 2, and in ch. 10 "O(log² n)" inside note 2 itself (duplicate
         id, epubcheck error)."""
         from pdf2epub.extract import _demote_refs
@@ -309,44 +309,44 @@ class NoteRefs(unittest.TestCase):
         self.assertEqual(in_note[1]["s"], "sup")
 
 
-class SpringerTitlePage(unittest.TestCase):
+class PublisherTitlePage(unittest.TestCase):
     def test_edition_is_not_an_author(self):
-        """Writing for Computer Science: "Third Edition" under the name was taken as a
+        """book E: "Third Edition" under the name was taken as a
         second author."""
         from pdf2epub.frontmatter import split_names
         self.assertEqual(split_names("Third Edition"), [])
-        self.assertEqual(split_names("Justin Zobel"), ["Justin Zobel"])
+        self.assertEqual(split_names("Jane Example"), ["Jane Example"])
 
     def test_chapter_footer_is_not_a_copyright_page(self):
-        """Writing for Computer Science: the opening pages of chapters 1 and 2 carry the
-        footer "© Springer-Verlag London 2014" and were taken as copyright pages (the
+        """book E: the opening pages of chapters 1 and 2 carry the
+        footer "© Example-Verlag London 2014" and were taken as copyright pages (the
         chapters vanished into the front matter)."""
         from pdf2epub.frontmatter import detect
         rows = lambda *lines: [char_row(t, 54) for t in lines]  # noqa: E731
-        footer = "© Springer-Verlag London 2014"
-        pages = [(0, rows("Copyright © 2014 Springer", "ISBN 978-1-4471")),
+        footer = "© Example-Verlag London 2014"
+        pages = [(0, rows("Copyright © 2014 Example", "ISBN 978-0-0000")),
                  (1, rows("Chapter 1", "Introduction", footer)),
                  (2, rows(*["Body text of the chapter goes on here."] * 20))]
-        boiler = [r"^©\ Springer\-Verlag\ London\ \d+$"]
+        boiler = [r"^©\ Example\-Verlag\ London\ \d+$"]
         roles = detect(pages, 10, "Times-Roman", 12.5, None, boiler)
         self.assertEqual(roles.get("0"), "copyright")
         self.assertNotEqual(roles.get("1"), "copyright")
 
     def test_names_set_apart_by_bullets(self):
         from pdf2epub.frontmatter import split_names
-        self.assertEqual(split_names("Claes Wohlin \ufffd Per Runeson \ufffd Magnus C. Ohlsson"),
-                         ["Claes Wohlin", "Per Runeson", "Magnus C. Ohlsson"])
+        self.assertEqual(split_names("Carl First \ufffd Per Second \ufffd Max C. Third"),
+                         ["Carl First", "Per Second", "Max C. Third"])
 
 
 class FrontPages(unittest.TestCase):
     def test_symbol_glyphs_between_names_and_copyright_sign(self):
         from pdf2epub.frontmatter import _symbols
-        runs = [{"t": "Claes Wohlin ", "s": ""}, {"t": "\ufffd", "s": "sup"}, {"t": " Per Runeson", "s": ""}]
+        runs = [{"t": "Carl First ", "s": ""}, {"t": "\ufffd", "s": "sup"}, {"t": " Per Second", "s": ""}]
         _symbols(runs)
-        self.assertEqual(plain(runs), "Claes Wohlin · Per Runeson")
-        runs = [{"t": "c\ufffd Springer 2012", "s": ""}]
+        self.assertEqual(plain(runs), "Carl First · Per Second")
+        runs = [{"t": "c\ufffd Example 2012", "s": ""}]
         _symbols(runs)
-        self.assertEqual(plain(runs), "© Springer 2012")
+        self.assertEqual(plain(runs), "© Example 2012")
 
     def test_address_columns_are_read_one_after_the_other(self):
         from pdf2epub.frontmatter import _column_groups

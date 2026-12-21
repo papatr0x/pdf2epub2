@@ -26,7 +26,7 @@ src/pdf2epub/
   validate.py   # stage 5: epubcheck + content checks -> validation.md
   model.py      # run helpers and JSON I/O shared between stages
   assist.py     # local model (--assist): review cases -> overrides.json, figure check -> assist.md
-  excerpts.py   # regression checks on the hard pages of each book (tests/excerpts.json)
+  excerpts.py   # regression checks on the hard pages of each book (local/excerpts.json)
   compare.py    # whole books against a baseline (compare/base/), a short report
 out/<book>/     # working files; overrides.json holds model/hand decisions (the EPUB goes next to the PDF)
 ```
@@ -76,11 +76,11 @@ when less than 99% of the PDF's words and numbers reach the EPUB.
 - Prefer leaving a case pending over a wrong answer: a line-end hyphen is decided
   only when two independent questions agree.
 - Default model: `mlx-community/gemma-4-e4b-it-4bit` (`--model` to change it).
-  When changing a prompt, measure it on decided cases (e.g. Austria's
+  When changing a prompt, measure it on decided cases (e.g. book A's
   `overrides.json`) before and after.
 
 ## Regression checks
-- Check changes against the excerpts, not the whole books: `tests/excerpts.json`
+- Check changes against the excerpts, not the whole books: `local/excerpts.json`
   lists the hard pages of each book (`page` as a PDF viewer numbers it), each with
   what it exercises. A page may hold several cases.
 - `uv run pdf2epub-excerpts make` copies those pages, unchanged, into
@@ -92,7 +92,7 @@ when less than 99% of the PDF's words and numbers reach the EPUB.
   It exits 1 if anything changed. Review the changes; when they are intended,
   `uv run pdf2epub-excerpts accept [book]`.
 - When a new case comes up (a bug fixed, a new kind of page), add its page to
-  `tests/excerpts.json`, then `make`, `run`, `accept`.
+  `local/excerpts.json`, then `make`, `run`, `accept`.
 - `excerpts/` holds book pages and text: it stays out of git.
 - Before a change lands, `uv run pdf2epub-compare run` converts the five books whole
   (~25 s, no model, decisions from `compare/saved/out/<book>/overrides.json`) and prints

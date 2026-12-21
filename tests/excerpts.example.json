@@ -1,0 +1,22 @@
+{
+  "about": "Copy to local/excerpts.json (git ignores local/: the list names your books) and list, per PDF, the pages that exercise a hard or once-broken case. `page` is the PDF page as a viewer numbers it (1 = first). Build the excerpts with `uv run pdf2epub-excerpts make`, check them with `uv run pdf2epub-excerpts run`.",
+  "books": [
+    {
+      "pdf": "Some Book -- Some Author.pdf",
+      "cases": [
+        {
+          "page": 1,
+          "check": "cover image is the EPUB cover"
+        },
+        {
+          "page": 12,
+          "check": "paragraph runs on to the next page (page-break marker inside it)"
+        },
+        {
+          "page": 40,
+          "check": "table set as a table, with its caption"
+        }
+      ]
+    }
+  ]
+}

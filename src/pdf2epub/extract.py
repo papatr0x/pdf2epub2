@@ -344,8 +344,8 @@ def ink_edges(pix: pymupdf.Pixmap) -> list[str]:
 
 def _word_fits(line: list[Char], nxt: list[Char], right: float) -> bool:
     """Would the next line's first word have fitted at the end of this line, before
-    ``right``? If not, the line only wrapped: the text goes on ("rules for action. /
-    Children may play..."); if it would, the break was meant (one item per line)."""
+    ``right``? If not, the line only wrapped: the text goes on ("...for action. /
+    Players may take..."); if it would, the break was meant (one item per line)."""
     ink = [c for c in line if not c.c.isspace()]
     rest = [c for c in nxt if not c.c.isspace()]
     if not ink or not rest:
@@ -1594,7 +1594,7 @@ class Extractor:
             if k in attrib:
                 if k - 1 in attrib and self.cur is not None:  # keep the source's own line breaks
                     if boundaries.line_break(rows[k - 1].text, r.text) == "sentence":
-                        self._append_line(self.cur["runs"], r.runs, pno)  # "‘Preface sur l’Utilite des / Mathematiques…’"
+                        self._append_line(self.cur["runs"], r.runs, pno)  # "‘Essai sur l’art des / machines…’"
                     else:
                         add_run(self.cur["runs"], "\n", "")  # "Carl Sagan / The Demon-Haunted World"
                         self.cur["runs"].extend(self._refs(copy_runs(r.runs)))
@@ -1832,7 +1832,7 @@ class Extractor:
 
     def _glyph_runs(self, page: pymupdf.Page, pno: int, r: Row) -> list[Run]:
         """The row's runs, with each token holding a glyph the PDF gives no character for
-        ("Θ(g(n))", "Σ", "→" in Writing) shown as a small image of that token."""
+        ("Θ(g(n))", "Σ", "→" in book E) shown as a small image of that token."""
         chars, runs, k = r.chars, [], 0
         while k < len(chars):
             j = k + 1  # a token ends at a space, or at a gap the PDF leaves without one
@@ -1905,7 +1905,7 @@ class Extractor:
 
     def _math_lines(self, page: pymupdf.Page, pno: int, rows: list[Row], kinds: dict) -> list[Row]:
         """A line that is all math, with glyphs the PDF does not decode ("(c) Σ_{j=1}^{k-1}
-        v_j < x ≤ Σ_{j=1}^k v_j", an exercise of Writing p273), which the PDF hands over
+        v_j < x ≤ Σ_{j=1}^k v_j", an exercise of book E p273), which the PDF hands over
         as several rows: its limits, scripts and big delimiters. They make one image on
         the line; a list item's mark stays text. Returns the rows taken in."""
         def content(r: Row) -> int:
@@ -1974,7 +1974,7 @@ class Extractor:
 
     def _stacked_scripts(self, page: pymupdf.Page, pno: int, rows: list[Row], kinds: dict) -> list[Row]:
         """Limits stacked over and under a line's big operator ("Σ" with "n" above and
-        "i=1" below, Writing p135) come out as rows of their own, scattered into the
+        "i=1" below, book E p135) come out as rows of their own, scattered into the
         text. Where a line has such small rows right above or below it, the math around
         them, with them, becomes one inline image on that line (text cannot say a sum
         with its limits). Returns the rows taken in."""
@@ -2094,7 +2094,7 @@ class Extractor:
 
     def _is_caption(self, r: Row) -> bool:
         """'Figure 2.1.' / 'Table 3:' — or a bold label alone, then a plain space
-        ('**Fig. 1.1** An illustration', as Springer sets them)."""
+        ('**Fig. 1.1** An illustration', as one publisher sets them)."""
         if self.caption_re.match(r.text.strip()):
             return True
         head = next((x for x in r.runs if x["t"].strip()), None)
@@ -2442,7 +2442,7 @@ class Extractor:
             return free[0] if free else None  # e.g. a map with a rotated caption beside it
         pitch = self.p["line_pitch"]
         side = lambda k: rows[k].horizontal and (rows[k].x1 <= region.x0 + 4 or rows[k].x0 >= region.x1 - 4)  # noqa: E731
-        # a caption set beside the figure, level with its top (Springer's side captions)
+        # a caption set beside the figure, level with its top (one publisher's side captions)
         level = [k for k in free if side(k) and abs(rows[k].y0 - region.y0) <= pitch]
         if level:
             return level[0]

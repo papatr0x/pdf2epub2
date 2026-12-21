@@ -21,3 +21,6 @@ excerpts/
 
 # Baseline and comparison runs (book text)
 compare/
+
+# Which books are checked, and on which pages: kept off the public repo
+local/

@@ -31,7 +31,7 @@ class ByMeasure(unittest.TestCase):
         self.assertEqual(boundaries.by_measure(a, b), "keep")
 
     def test_quotation_is_measured_against_its_own_edge(self):
-        # Writing for Computer Science p77/78: a quotation set in on the right runs over the page
+        # book E p77/78: a quotation set in on the right runs over the page
         a = para(ABOVE, [76, 80, 500, 338, 510], lines=2, column=350)
         a["_right"] = 338.2
         self.assertEqual(boundaries.by_measure(a, para(BELOW, [77, 80, 60, 338, 70])), "join")
@@ -66,7 +66,7 @@ class Apply(unittest.TestCase):
         self.assertEqual(only["_last"], [4, 50, 60, 350, 70])
 
     def test_pages_apart_in_the_book_are_not_joined(self):
-        # an excerpt holds book pages 15 and 41 side by side (Tao): text on one does not run on to the other
+        # an excerpt holds book pages 15 and 41 side by side (book B): text on one does not run on to the other
         a, b = para(ABOVE, [0, 50, 500, 350, 510]), para(BELOW, [1, 50, 60, 350, 70])
         doc = self.doc(a, {"t": "pb", "n": "42"}, b)
         self.assertEqual(boundaries.apply(doc, {}, [15, 41].__getitem__), 0)
@@ -90,7 +90,7 @@ class Apply(unittest.TestCase):
 
 class EndToEnd(unittest.TestCase):
     def test_paragraph_after_a_list_is_not_the_item_turnover(self):
-        # Experimentation p193: "• 1,000 runs ... are simulated." then an indented
+        # book D p193: "• 1,000 runs ... are simulated." then an indented
         # paragraph whose next lines go back to the margin; it was glued into the item
         tail = wrap("The hypothesis is tested with the test and the results are presented in the figure. " + FILL)
         doc = convert([body()[:40], body()[40:] + [(LEFT, "(a) 1,000 runs of each inspection are simulated.")] + tail])
@@ -110,7 +110,7 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(any(text.startswith("example, a sentence") for _, text in blocks(apart)))
 
     def test_template_lines_in_small_type_stay_apart(self):
-        # Experimentation p105: "Analyze <Object(s) of study> / for the purpose of <Purpose> / ...",
+        # book D p105: "Analyze <Object(s) of study> / for the purpose of <Purpose> / ...",
         # one line each in smaller type, set in: the widest of them is not a full line
         lines = ["Analyze the outcome of the course", "for the purpose of evaluation",
                  "with respect to the background of the individuals", "from the point of view of the teachers",
@@ -121,7 +121,7 @@ class EndToEnd(unittest.TestCase):
             self.assertIn(line, found)
 
     def test_item_paragraph_after_a_short_line_is_set_apart(self):
-        # Writing p39: a question set as an item, its answer a paragraph of the item hanging
+        # book E p39: a question set as an item, its answer a paragraph of the item hanging
         # under it; it was glued to the question
         answer = wrap("Not if the array is resident in the cache, which it is on most machines that matter "
                       "for this kind of work and its many users.", indent=0, left=LEFT + 18)
@@ -149,7 +149,7 @@ class SharedEdge(unittest.TestCase):
         self.assertEqual(self.edge([360.1, 360.2, 360.0, 250.0], 385, 10), 360.2)  # a quotation, last line short
 
     def test_two_lines_ending_alike_by_chance_are_no_edge(self):
-        # Tools p55: a list of chapters, two of them ending 1.4 pt apart, others longer
+        # book C p55: a list of chapters, two of them ending 1.4 pt apart, others longer
         self.assertIsNone(self.edge([378.4, 331.0, 329.6, 369.4]))
 
     def test_ragged_template_well_short_of_the_column_has_no_edge(self):
@@ -157,14 +157,14 @@ class SharedEdge(unittest.TestCase):
 
     def test_two_line_passage_and_passage_nearly_filling_the_column(self):
         self.assertEqual(self.edge([359.7, 123.1], 385, 10), 359.7)
-        # Writing p153: "in which positions is ... has / been observed." under shorter lines
+        # book E p153: "in which positions is ... has / been observed." under shorter lines
         self.assertEqual(self.edge([165.5, 219.7, 359.7, 123.1], 385, 10), 359.7)
 
 
 
 class FillerPages(unittest.TestCase):
     def test_logo_pages_are_left_out_by_default(self):
-        # Tools of the Mind: blank pages carrying only the publisher's ornament
+        # book C: blank pages carrying only the publisher's ornament
         import tempfile
         from pathlib import Path
         import pymupdf
