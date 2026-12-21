@@ -442,7 +442,8 @@ def unmapped_math_fonts(rows) -> set[str]:
     """Math fonts whose text the PDF scrambles (no ToUnicode map: "D" for "=", control
     characters for minus signs), told by the control characters they yield."""
     return {c.font for r in rows for c in r.chars
-            if MATH_FONT.search(c.font) and ((ord(c.c) < 32 and c.c not in "\t\n") or c.c == "\ufffd")}
+            if MATH_FONT.search(c.font)
+            and any((ord(ch) < 32 and ch not in "\t\n") or ch == "\ufffd" for ch in c.c)}  # "μ̄": letter + accent
 
 
 def filler_pages(doc: pymupdf.Document) -> set[int]:
@@ -519,6 +520,7 @@ class Extractor:
         self.book_pages = self.p.get("excerpt_of", {}).get("pages")  # excerpt page -> book page
         self.last_book_page: int | None = None
         self.item_tail: tuple | None = None  # a line after an item's short last line, taken as its turnover
+        self.hung: Row | None = None  # the last line that went on a paragraph hanging under its first
         self.term_x = 0.0  # where the open description's term starts
         self.last_body: tuple | None = None  # (page, row) of the last body line
         self.closed: tuple | None = None  # (block, first row, left) of the last paragraph closed
@@ -687,7 +689,10 @@ class Extractor:
                         and box_of.get(id(items[k + 1][2])) == box:
                     k += 1
                     group.append(items[k][2])
-                self._small_group(group, l, r_, pno)
+                if self.cur is not None and self._in_margin(group, l, r_):
+                    self._margin_note(group)  # set beside a paragraph: it stays whole
+                else:
+                    self._small_group(group, l, r_, pno)
             else:
                 getattr(self, f"_on_{kind}")(obj, l, r_, pno)
                 if kind == "body" and self.cur is not None:
@@ -958,6 +963,20 @@ class Extractor:
             return len(marks) >= 2 and all(c.c == "\ufffd" or MATH_FONT.search(c.font) or c.font in self.raw_math
                                            or not c.c.isalpha() for c in marks) \
                 and any(MATH_FONT.search(c.font) or c.font in self.raw_math for c in marks)
+        def full_text(r: Row) -> bool:
+            """A line across the whole measure with words set in the text's own font
+            ("Then x = Σ α_i x_i and y = ... For any constants"): running text."""
+            if r.x0 > left + 2 * indent or r.x1 < right - 2 * indent:  # an indented quotation too
+                return False
+            words, cur = 0, 0
+            for c in r.chars + [None]:
+                if c is not None and c.c.isalpha() and not (MATH_FONT.search(c.font) or c.font in self.raw_math):
+                    cur += 1
+                else:
+                    words += cur >= 3
+                    cur = 0
+            return words >= 3
+
         seeds = [r for r in free if kinds[id(r)] == "body" and id(r) not in held
                  and (r.x0 > left + 2 * indent or (r.x0 > left + 0.5 * indent and all_math(r)))]
         strokes = [pymupdf.Rect(d["rect"]) + (0, -0.5, 0, 0.5) for d in page.get_drawings()
@@ -981,7 +1000,7 @@ class Extractor:
                 math_group = any(mathy(r) for r in g)
                 for r in free:
                     words = len(PROSE_WORD.findall(r.text))
-                    prose = (r.x0 <= left + 2 * indent and words >= 3) or (math_group and (
+                    prose = (r.x0 <= left + 2 * indent and words >= 3) or full_text(r) or (math_group and (
                         words >= 2 or (not mathy(r) and len(re.findall(r"[^\W\d_]{4,}", r.text)) >= 2)))
                     if id(r) not in taken and not prose \
                             and (r.x0 > left + 2 * indent or r.x1 < right - 2 * indent
@@ -1437,7 +1456,9 @@ class Extractor:
         # well begin "2. ..." ("... see Chapter / 2. The ...")
         numbered = (NUM_ITEM.match(r.text) and not indented
                     and (gap or self.cur is None or self.after_break or (above is not None and above[5] == ":")
-                         or self.cur["cls"] == "item"))
+                         or self.cur["cls"] == "item"
+                         # at the top of a page, after a sentence closed at the foot of the one before
+                         or (above is not None and above[0] != pno and above[5] in ".!?")))
         if (is_item(r) or numbered) and not wrapped:  # "• ..." / "(a) ..." opens a list item
             self._close_para()
             self.cur = {"t": "p", "cls": "item", "runs": self._refs(copy_runs(r.runs))}
@@ -1533,6 +1554,15 @@ class Extractor:
         if self.cur is not None and not gap and above is not None and above[0] == pno \
                 and hangs_under(above[6], above[2], above[5], r, left, right, self.p["para_indent"]):
             self._append_line(self.cur["runs"], r.runs, pno)  # "Chapter 4: ... of Child / Development..."
+            self.hung = r
+            return
+        if self.cur is not None and not gap and line_above is not None and line_above[0] == pno \
+                and self.hung is line_above[1] and abs(r.x0 - self.hung.x0) < 1 \
+                and above[2] >= above[3] - 2 * above[4]:
+            # the hanging lines go on under each other while each fills the measure
+            # ("– Update. For each ... / ... / ... the mean / x[k] and ...")
+            self._append_line(self.cur["runs"], r.runs, pno)
+            self.hung = r
             return
         self._close_para()
         content = _content(self._section().blocks)
@@ -1560,6 +1590,25 @@ class Extractor:
         # it ended the paragraph (short and closed by punctuation)
         _, _, x1, right, size, last = self.prev_row[:6]
         return x1 < right - 2 * size and last in ".:!?"
+
+    def _in_margin(self, rows: list[Row], left: float, right: float) -> bool:
+        """Small type set wholly outside the text block, beside it ("KEYWORD" in the
+        outer margin, level with a line of the paragraph it names)."""
+        gap = 0.5 * self.p["para_indent"]
+        return all(r.x1 < left - gap for r in rows) or all(r.x0 > right + gap for r in rows)
+
+    def _margin_note(self, rows: list[Row]) -> None:
+        """A margin note met inside a paragraph: emitted before it, as a label of its own,
+        while the paragraph stays open (it is emitted once it closes)."""
+        runs: list[dict] = []
+        for r in rows:
+            if runs:
+                add_run(runs, " ", "")
+            runs.extend(copy_runs(r.runs))
+        block = {"t": "p", "cls": "small", "runs": runs}
+        self._strip_runs(block["runs"])
+        self._emit(block)
+        self.stats["margin_notes"] += 1
 
     def _small_group(self, rows: list[Row], left: float, right: float, pno: int) -> None:
         """Quotes, verse, bibliographies, lists: smaller type, item breaks from geometry."""

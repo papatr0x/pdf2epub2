@@ -327,7 +327,27 @@ def _script_shifts(row: Row) -> None:
             elif shift < -SCRIPT_SHIFT * c.size:
                 flags |= FLAG_SUBSCRIPT
         chars.append(c if flags == c.flags else replace(c, flags=flags))
-    row.chars = chars
+    row.chars = _unstack_scripts(chars)
+
+
+def _unstack_scripts(chars: list[Char]) -> list[Char]:
+    """A superscript set over a subscript on the same glyph ("x" with "[k]" over "n,t")
+    comes out interleaved, both being read left to right: each stretch of script glyphs
+    is put back as the superscript, then the subscript."""
+    out: list[Char] = []
+    k = 0
+    while k < len(chars):
+        if chars[k].style not in ("sup", "sub"):
+            out.append(chars[k])
+            k += 1
+            continue
+        end = k
+        while end < len(chars) and chars[end].style in ("sup", "sub"):
+            end += 1
+        run = chars[k:end]
+        out += [c for c in run if c.style == "sup"] + [c for c in run if c.style == "sub"]
+        k = end
+    return out
 
 
 def _span(c: Char, direction: tuple[float, float]) -> tuple[float, float]:
@@ -387,8 +407,17 @@ def _merge_same_baseline(rows: list[Row]) -> list[Row]:
     piece taller, so its centre moves while its baseline does not). A lone radical sign
     sits above its line and joins the line it overlaps. Pieces may interleave
     horizontally (e.g. "side length √2" split around the radical); their characters are
-    merged in reading order as long as none overlap.
+    merged in reading order as long as none overlap. Passes repeat until nothing joins:
+    a line made whole by its scripts may then match a piece it could not before.
     """
+    while True:
+        before = len(rows)
+        rows = _merge_pass(rows)
+        if len(rows) == before:
+            return rows
+
+
+def _merge_pass(rows: list[Row]) -> list[Row]:
     rows = sorted(rows, key=lambda r: ((r.y0 + r.y1) / 2, r.x0))
     merged: list[Row] = []
     for row in rows:
@@ -408,21 +437,53 @@ def _merge_same_baseline(rows: list[Row]) -> list[Row]:
 
 def _same_line(m: Row, row: Row) -> bool:
     size = max(m.size, row.size)
-    if size >= 1.3 * min(m.size, row.size):  # not a big chapter number
+    if size >= 1.3 * min(m.size, row.size) and not _scripts_of(m, row):  # not a big chapter number
         return False
     if _radical_only(m) or _radical_only(row):
         rad, line = (m, row) if _radical_only(m) else (row, m)
         return _radicand(rad, line)
     else:
         aligned = (abs((m.y0 + m.y1) / 2 - (row.y0 + row.y1) / 2) < 0.35 * size
-                   or abs(_baseline(m) - _baseline(row)) < 0.15 * size)
+                   or abs(_baseline(m) - _baseline(row)) < 0.15 * size
+                   or _scripts_of(m, row))
     if not aligned:
         return False
     if row.x0 >= m.x1 - 0.5 or row.x1 <= m.x0 + 0.5:
         return True
     ink = lambda r: [c for c in r.chars if not c.c.isspace()]  # noqa: E731
-    return not any(min(a.x1, b.x1) - max(a.x0, b.x0) > 0.3 * min(a.x1 - a.x0, b.x1 - b.x0, 1e9) + 0.01
-                   for a in ink(m) for b in ink(row))
+    # a subscript set under a superscript ("x" with "[k]" over "n,t", "σ²" over "x") shares
+    # only its horizontal extent: two script-size glyphs one above the other do not collide
+    # (full-size ones do: a display's numerator over its denominator is no line)
+    def collide(a: Char, b: Char) -> bool:
+        if min(a.x1, b.x1) - max(a.x0, b.x0) <= 0.3 * min(a.x1 - a.x0, b.x1 - b.x0, 1e9) + 0.01:
+            return False
+        scripts = max(a.size, b.size) < 0.9 * size
+        return not scripts or min(a.y1, b.y1) - max(a.y0, b.y0) > 0.5 * min(a.y1 - a.y0, b.y1 - b.y0)
+
+    return not any(collide(a, b) for a in ink(m) for b in ink(row))
+
+
+def _scripts_of(m: Row, row: Row) -> bool:
+    """Is one of the two pieces the scripts of the other, a line of running text? The PDF
+    may set sub- and superscripts as lines of their own ("x[k]" with "n,t" below it, book F
+    p481): smaller type lying within the text line's band. A big chapter number beside
+    its title is no running text (a few characters at most; "x and y." is)."""
+    big, small = (m, row) if m.size >= row.size else (row, m)
+    if big.size > 2 * small.size or sum(not c.c.isspace() for c in big.chars) < 6:
+        return False
+    if not (small.y0 >= big.y0 - 0.1 * big.size and small.y1 <= big.y1 + 0.25 * big.size):
+        return False
+    if small.x1 < big.x0 - 0.5 * big.size or small.x0 > big.x1 + 0.5 * big.size:
+        return False  # set apart beside the line, not on it: a note in the margin ("SIDE NOTE")
+    # a script overlaps the band of its line's letters; the limits of a sum ("n" over
+    # "Σ", "i=1" under it) sit wholly above or below it and stay rows of their own
+    text = [c for c in big.chars if not c.c.isspace() and abs(c.size - big.size) < 0.1 * big.size]
+    if not text:
+        return False
+    top = statistics.median(c.y0 for c in text)
+    bottom = statistics.median(c.y1 for c in text)
+    ink = [c for c in small.chars if not c.c.isspace()]
+    return bool(ink) and all(min(c.y1, bottom) - max(c.y0, top) >= 0.4 * (c.y1 - c.y0) for c in ink)
 
 
 def _radicand(rad: Row, line: Row) -> bool:

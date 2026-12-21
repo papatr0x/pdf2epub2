@@ -6,7 +6,7 @@
   (EPUB is written with `zipfile` + string templates).
 - The EPUB never embeds fonts nor names a `font-family`: the reader's font is used.
   Styles are kept through size, weight, slant and small caps only.
-- Optional extra `local` (`uv sync --extra local`): `mlx-vlm`, for `--assist` on
+- Optional extra `local` (`uv sync --extra local`): `mlx-vlm`, for the local model (on by default; `--no-assist` skips it) on
   Apple Silicon. Import it lazily, only inside `assist.py`; the converter and the
   tests must run without it.
 - External validator: `tools/epubcheck-*/epubcheck.jar` (Java), not committed.
@@ -54,11 +54,11 @@ out/<book>/     # working files; overrides.json holds model/hand decisions (the 
 
 ## Run / test
 ```
-uv run pdf2epub "<file>.pdf"                 # all stages (reuses params.json)
+uv run pdf2epub "<file>.pdf"                 # all stages + local model (reuses params.json)
 uv run pdf2epub "<file>.pdf" --reanalyze     # recompute params.json
 uv run pdf2epub "<file>.pdf" --from extract  # start at a given stage
 uv run pdf2epub-analyze|extract|review|build|validate "<file>.pdf"
-uv run pdf2epub "<file>.pdf" --assist        # + local model: decide review cases, check figures
+uv run pdf2epub "<file>.pdf" --no-assist     # without the local model (review cases use defaults)
 uv run pdf2epub-assist "<file>.pdf"          # the same on an existing out/<book>/
 uv run python -m unittest discover tests     # unit tests (standard library only)
 ```

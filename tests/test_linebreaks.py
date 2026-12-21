@@ -13,7 +13,7 @@ from pdf2epub.frontmatter import _groups
 from pdf2epub.model import plain
 from pdf2epub.textline import page_rows
 
-from synthetic import FONT, LEFT, body, convert
+from synthetic import FILL as FILL_TEXT, FONT, LEFT, body, convert
 
 
 def rows_of(lines: list[tuple[float, float, str]], size: float = 8, width: float = 400):
@@ -151,3 +151,74 @@ class FigureCrop(unittest.TestCase):
     def test_drawing_inside(self):
         from pdf2epub.extract import ink_edges
         self.assertEqual(ink_edges(self.pix(lambda p: p.draw_rect(pymupdf.Rect(30, 30, 70, 70)))), [])
+
+
+class MarginNote(unittest.TestCase):
+    def test_note_in_the_margin_leaves_the_paragraph_whole(self):
+        # book F p42: a keyword in small type in the outer margin, level with
+        # a line of a paragraph, broke that paragraph in two around it
+        import tempfile
+        from pathlib import Path
+
+        from pdf2epub.analyze import analyze
+        from pdf2epub.extract import extract
+        from synthetic import FILL, LEADING, SIZE, blocks, wrap
+
+        text = ("The walker keeps a list of the towns she has seen, and some of them will take the form of "
+                "milestones, which are fixed points along the road that can be found again later on.")
+        doc = pymupdf.open()
+        for _ in range(2):
+            page, y = doc.new_page(width=400, height=600), 60
+            for x, t in body(2) + [(None, None)] + wrap(text, left=80) + [(None, None)] + wrap(FILL):
+                if t is not None:
+                    page.insert_text((x + 30 if x != 80 else x, y), t, fontname=FONT, fontsize=SIZE)
+                    if "milestones" in t:
+                        page.insert_text((20, y + 5), "KEYWORD", fontname=FONT, fontsize=6)
+                y += LEADING
+        pdf = Path(tempfile.mkdtemp()) / "m.pdf"
+        doc.save(pdf)
+        out, _ = extract(pdf, analyze(pdf)[0], {}, Path(tempfile.mkdtemp()))
+        texts = [t for _, t in blocks(out)]
+        para = [t for t in texts if "The walker keeps" in t]
+        self.assertEqual(len(para), 2)  # once per page, each whole
+        self.assertTrue(all(t.endswith("found again later on.") for t in para))
+        self.assertEqual(texts.index(para[0]) - 1, texts.index("KEYWORD"))  # the label just before it
+
+
+class NumberedItemAtPageTop(unittest.TestCase):
+    def test_item_opening_a_page_after_a_closed_sentence_is_an_item(self):
+        # book F p428: a numbered item at the top of a page, the page before ending
+        # a paragraph with a full line closing its sentence: it was joined to that paragraph,
+        # and the item's own lines came out one paragraph each
+        from synthetic import RIGHT, SIZE, blocks, wrap
+
+        full = wrap(FILL_TEXT, indent=0)[0][1]  # a line that fills the measure
+        while pymupdf.get_text_length(full + " x.", FONT, SIZE) < RIGHT - LEFT:
+            full += " x"
+        page1 = body(2) + [(LEFT + 15, "This paragraph runs on to the last line of the page and"), (LEFT, full + ".")]
+        item = wrap("1. Speed. The first item says how long each update takes, and it goes on for "
+                    "more than one line so that its turnover lines hang under its text.", indent=0)
+        page2 = [(x if k == 0 else LEFT + 12, t) for k, (x, t) in enumerate(item)] + [(LEFT, None)] + body(1)
+        out = blocks(convert([page1, page2]))
+        items = [t for k, t in out if k == "item"]
+        self.assertEqual(len(items), 1, out)
+        self.assertTrue(items[0].startswith("1. Speed.") and items[0].endswith("hang under its text."), items)
+
+
+class HangingLinesUnderEachOther(unittest.TestCase):
+    def test_hanging_line_opening_with_a_formula_goes_on(self):
+        # book F p461: a hanging paragraph ("– Update. ... the mean / x[k] and y[k].") whose
+        # last line, set under the one above and opening with
+        # a symbol, was taken for a new paragraph
+        from synthetic import RIGHT, SIZE, blocks, wrap
+
+        lines = wrap("- Update. For each observed feature find its match among the known ones, and fold the "
+                     "new reading into the matching filter, by updating the mean", indent=0, left=LEFT + 10)
+        lines = [(x if k == 0 else LEFT + 22, t) for k, (x, t) in enumerate(lines)]
+        while pymupdf.get_text_length(lines[-1][1] + " and", FONT, SIZE) < RIGHT - LEFT - 22:
+            lines[-1] = (lines[-1][0], lines[-1][1] + " and")  # the line above fills the measure
+        out = blocks(convert([body(2) + [(LEFT, None)] + lines + [(LEFT + 22, "x[k] and its spread S[k]."),
+                                                                  (LEFT, None)] + body(1)]))
+        para = [t for _, t in out if t.startswith("- Update.")]
+        self.assertEqual(len(para), 1, [(k, t[:50], t[-40:]) for k, t in out])
+        self.assertTrue(para[0].endswith("its spread S[k]."), para)

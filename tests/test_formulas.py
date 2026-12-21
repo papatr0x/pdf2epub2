@@ -128,5 +128,100 @@ class MathLines(unittest.TestCase):
         self.assertEqual(kinds.count("eq"), 1)
 
 
+
+class AccentedMathLetters(unittest.TestCase):
+    def test_letter_with_its_accent_merged_is_read(self):
+        # book F: "μ̄", "x̂" set as a letter and an accent the extractor merges into one
+        # Char of two code points; reading the math fonts crashed on ord() of it
+        from pdf2epub.extract import unmapped_math_fonts
+        chars = [Char("μ\u0304", 10, 10, 16, 20, 10, "CMMI10", 0), Char("\x00", 20, 10, 26, 20, 10, "CMSY10", 0)]
+        row = Row(chars, (1.0, 0.0))
+        self.assertEqual(unmapped_math_fonts([row]), {"CMSY10"})
+
+
+class ScriptsOnTheirOwnLine(unittest.TestCase):
+    def test_scripts_set_as_lines_of_their_own_join_their_line(self):
+        # book F p481: "x" with "[k]" over "n,t", each script a line of its own in the PDF,
+        # came out as rows of their own and broke the paragraph around them
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=200)
+        lead = "the method keeps the mean "
+        page.insert_text((40, 100), lead + "m", fontsize=10)  # the base font has no "μ"
+        x = 40 + pymupdf.get_text_length(lead + "m", fontsize=10)
+        page.insert_text((x + 0.5, 96), "[k]", fontsize=7)
+        page.insert_text((x + 0.5, 102.5), "n,t", fontsize=7)
+        page.insert_text((x + 12, 100), "of each feature in its map", fontsize=10)
+        rows = page_rows(page)
+        self.assertEqual(len(rows), 1)
+        styled = "".join(("^" if r["s"] == "sup" else "_" if r["s"] == "sub" else "") + r["t"] for r in rows[0].runs)
+        self.assertIn("m^[k]_n,t", styled.replace(" ", ""))
+
+    def test_short_line_keeps_its_scripts(self):
+        # book F p461: an item's last line "x[k]_j,t and y[k]_j,t." is short;
+        # its scripts were left as rows of their own and broke the item there
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=200)
+        page.insert_text((40, 100), "m", fontsize=10)
+        x = 40 + pymupdf.get_text_length("m", fontsize=10)
+        page.insert_text((x + 0.5, 96), "[k]", fontsize=7)
+        page.insert_text((x + 0.5, 102.5), "j,t", fontsize=7)
+        page.insert_text((x + 12, 100), "and its spread S.", fontsize=10)
+        self.assertEqual(len(page_rows(page)), 1)
+
+    def test_note_in_the_margin_on_the_line_stays_apart(self):
+        # book F p436: a two-word note in small type in the margin, on the baseline of an
+        # item's first line, was taken for a script of that line and set inside it
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=200)
+        page.insert_text((80, 100), "Just like before, the method makes it possible to add weak links", fontsize=10)
+        page.insert_text((20, 100), "SIDE NOTE", fontsize=6)
+        self.assertEqual(len(page_rows(page)), 2)
+
+    def test_big_number_beside_a_title_stays_apart(self):
+        # a chapter number set large beside its title is no line of running text
+        doc = pymupdf.open()
+        page = doc.new_page(width=400, height=200)
+        page.insert_text((40, 100), "12", fontsize=30)
+        page.insert_text((90, 95), "Planning", fontsize=14)
+        self.assertEqual(len(page_rows(page)), 2)
+
+
+class DisplayUnderProse(unittest.TestCase):
+    def test_line_of_running_text_above_a_display_stays_text(self):
+        # book E p141: "Then x = Σ α_i x_i and y = Σ β_i x_i. For any constants", whole once
+        # its sums keep their limits, has a single lowercase word of four letters: the
+        # display below grew over it, and with its words was taken for running text
+        import tempfile
+        from pathlib import Path
+
+        from pdf2epub.analyze import analyze
+        from pdf2epub.extract import extract
+        from tests.synthetic import FONT, LEADING, RIGHT, SIZE, blocks
+
+        doc = pymupdf.open()
+        page, y = doc.new_page(width=400, height=600), 60
+        for x, t in body(2):
+            page.insert_text((x, y), t, fontname=FONT, fontsize=SIZE)
+            y += LEADING
+        x = LEFT
+        for t, font in [("Then", FONT), (" a ", "symb"), ("and", FONT), (" b ", "symb"), ("For all", FONT),
+                        (" a + b = c + d + e + f + g + h + i + j ", "symb"), ("the", FONT)]:
+            page.insert_text((x, y), t, fontname=font, fontsize=SIZE)
+            x += pymupdf.get_text_length(t, fontname=font, fontsize=SIZE)
+        page.insert_text((RIGHT - pymupdf.get_text_length("sum", FONT, SIZE), y), "sum", fontname=FONT, fontsize=SIZE)
+        y += LEADING
+        page.insert_text((LEFT + 80, y), "a + b = c + d", fontname="symb", fontsize=SIZE)
+        y += LEADING
+        for x, t in body(1):
+            page.insert_text((x, y), t, fontname=FONT, fontsize=SIZE)
+            y += LEADING
+        pdf = Path(tempfile.mkdtemp()) / "d.pdf"
+        doc.save(pdf)
+        out, _ = extract(pdf, analyze(pdf)[0], {}, Path(tempfile.mkdtemp()))
+        kinds = [k for k, _ in blocks(out)]
+        self.assertIn("eq", kinds)
+        self.assertTrue(any("Then" in t and "For all" in t for _, t in blocks(out)), blocks(out))
+
+
 if __name__ == "__main__":
     unittest.main()

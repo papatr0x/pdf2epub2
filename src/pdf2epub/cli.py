@@ -11,9 +11,10 @@
 Each stage is also available on its own: ``pdf2epub-analyze``, ``pdf2epub-extract``,
 ``pdf2epub-review``, ``pdf2epub-build``, ``pdf2epub-validate``.
 
-With ``--assist`` (or ``pdf2epub-assist`` on its own) a local model answers the pending
+By default (``--no-assist`` to skip; ``pdf2epub-assist`` on its own) a local model answers the pending
 review cases into overrides.json and checks the cropped figures, widening any it finds
-cut (figure_crop in overrides.json) -> out/<book>/assist.md.
+cut (figure_crop in overrides.json) -> out/<book>/assist.md. Without mlx-vlm installed
+the run goes on without it, with a note; an explicit ``--assist`` then stops instead.
 """
 
 from __future__ import annotations
@@ -124,6 +125,21 @@ def stage_inspect(p: Paths, model, asked: list[dict], drop_filler: bool = True) 
           f"{len(res['findings'])} still look cut, {len(res['dismissed'])} false alarm(s) -> {p.assist}")
 
 
+def _use_model(flag: bool | None, available: bool) -> bool:
+    """Whether to load the local model: on unless ``--no-assist``. When it was not asked
+    for by name and mlx-vlm is missing, the run goes on without it (with a note)."""
+    if flag is None and not available:
+        print("note: no local model (mlx-vlm missing: `uv sync --extra local`); review cases use defaults")
+        return False
+    return flag is not False
+
+
+def _mlx_installed() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("mlx_vlm") is not None
+
+
 def _load_model(name: str):
     from pdf2epub.assist import LocalModel
 
@@ -168,7 +184,7 @@ def _assist_options(ap: argparse.ArgumentParser, help_text: str | None = None) -
     from pdf2epub.assist import DEFAULT_MODEL
 
     if help_text:
-        ap.add_argument("--assist", action="store_true", help=help_text)
+        ap.add_argument("--assist", action=argparse.BooleanOptionalAction, default=None, help=help_text)
     ap.add_argument("--model", default=DEFAULT_MODEL, help=f"MLX model for --assist (default: {DEFAULT_MODEL})")
 
 
@@ -184,7 +200,8 @@ def main() -> None:
     ap.add_argument("--from", dest="start", choices=STAGES, default="analyze", help="start at this stage")
     ap.add_argument("--no-validate", action="store_true", help="skip the validation stage")
     _filler_option(ap)
-    _assist_options(ap, "also let a local model decide the pending review cases and check the figures (uv sync --extra local)")
+    _assist_options(ap, "let a local model decide the pending review cases and check the figures (default: on when "
+                   "mlx-vlm is installed, `uv sync --extra local`)")
     args = ap.parse_args()
     p = _paths(args)
     from pdf2epub.analyze import ScannedPdfError
@@ -196,7 +213,7 @@ def main() -> None:
             stage_analyze(p, force=args.reanalyze)
         if "extract" in stages:
             stage_extract(p, args.drop_filler_pages)
-        model, asked = (_load_model(args.model), []) if args.assist else (None, [])
+        model, asked = (_load_model(args.model), []) if _use_model(args.assist, _mlx_installed()) else (None, [])
         if model and "review" in stages:
             asked = stage_decide(p, model)
             if any(a["answer"] for a in asked):
