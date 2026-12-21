@@ -49,10 +49,16 @@ def content_checks(doc: dict, epub_path: Path) -> list[str]:
         if m:
             key = (m.group(1), int(m.group(2)) if m.group(3) else None)
             by_kind.setdefault(key, []).append(int(m.group(3) or m.group(2)))
+    text = " ".join(plain(b.get("runs") or b.get("caption") or []) for s in doc["sections"] for b in s["blocks"])
     for (kind, chap), nums in sorted(by_kind.items(), key=lambda kv: (kv[0][0], kv[0][1] or 0)):
-        missing = sorted(set(range(1, max(nums) + 1)) - set(nums))
+        gaps = sorted(set(range(1, max(nums) + 1)) - set(nums))
+        # a number the book never names is a gap in its own numbering, not a caption we lost
+        named = [n for n in gaps if re.search(
+            rf"\b{re.escape(kind)}s?\s+{f'{chap}[.]' if chap is not None else ''}{n}\b", text)]
+        skipped = [n for n in gaps if n not in named]
         name = f"{kind} {chap}.x" if chap is not None else kind
-        msgs.append(f"{name}: {len(set(nums))} numbered (1..{max(nums)})" + (f", MISSING {missing}" if missing else ""))
+        msgs.append(f"{name}: {len(set(nums))} numbered (1..{max(nums)})" + (f", MISSING {named}" if named else "")
+                    + (f", not in the book {skipped}" if skipped else ""))
     uncaptioned = sum(1 for f in figs if not f["caption"])
     msgs.append(f"Figures: {len(figs)} blocks, {sum(len(f['images']) for f in figs)} images, {uncaptioned} without caption")
 

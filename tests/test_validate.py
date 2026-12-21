@@ -5,7 +5,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from pdf2epub.validate import line_breaks, reader_overrides
+from pdf2epub.validate import content_checks, line_breaks, reader_overrides
 
 
 def epub(css: str = "", body: str = "<p>Text.</p>", extra: dict | None = None) -> Path:
@@ -106,3 +106,21 @@ class Coverage(unittest.TestCase):
             {"src": "images/p000-map.png", "page": 0, "box": [40, 280, 360, 320]}]}]}]}
         _, after = coverage(self.pdf, self.params, self.book, figure_boxes(fig))
         self.assertEqual(after, 100)
+
+
+class FigureNumbering(unittest.TestCase):
+    @staticmethod
+    def doc(body: str) -> dict:
+        fig = lambda n: {"t": "fig", "caption": [{"t": f"Figure 2.{n} A caption.", "s": ""}], "images": []}
+        return {"sections": [{"id": "s01", "title": "", "blocks": [fig(2), fig(3), {"t": "p", "runs": [{"t": body, "s": ""}]}],
+                              "notes": []}], "stats": {}, "meta": {}}
+
+    def test_number_the_book_never_names_is_a_gap_not_a_lost_caption(self):
+        # book F numbers a table 3.1 and its first figure 3.2: "Figure 3.1" was reported missing
+        line = next(m for m in content_checks(self.doc("As Figure 2.2 shows."), epub()) if m.startswith("Figure 2"))
+        self.assertNotIn("MISSING", line)
+        self.assertIn("not in the book [1]", line)
+
+    def test_number_the_text_names_is_missing(self):
+        line = next(m for m in content_checks(self.doc("Figure 2.1 A caption left as text."), epub()) if m.startswith("Figure 2"))
+        self.assertIn("MISSING [1]", line)

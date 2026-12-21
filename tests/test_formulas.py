@@ -9,7 +9,7 @@ import pymupdf
 from pdf2epub import boundaries
 from pdf2epub.epub import runs_html
 from pdf2epub.extract import Extractor
-from pdf2epub.textline import Char, Row, build_runs, page_rows
+from pdf2epub.textline import FLAG_SUBSCRIPT, FLAG_SUPERSCRIPT, Char, Row, _negations, _unstack_scripts, build_runs, page_rows
 from tests.synthetic import LEFT, body, convert
 
 
@@ -294,10 +294,60 @@ class EquationNumberInTheMargin(unittest.TestCase):
         html = section_html({"id": "s01", "notes": [], "blocks": [{"t": "p", "cls": "eq", "tag": "(2.1)",
                                                       "runs": [{"t": "p(a) = b", "s": ""}]}]})
         # floated right, it comes first so that it shares the equation's line
-        self.assertRegex(html, r'<p class="eq"><span class="eqno">\(2\.1\)</span>p\(a\) = b</p>')
+        self.assertRegex(html, r'<p class="eq numbered"><span class="eqno">\(2\.1\)</span>'
+                               r'<span class="eqbody">p\(a\) = b</span></p>')
         from pdf2epub.epub import CSS
         self.assertIn("p.eq .eqno { float: right", CSS)
+
+    def test_number_is_level_with_the_middle_of_its_equation(self):
+        # book F: "(2.2)" sat at the top of a tall equation (a sum with its limit) instead of beside its middle
+        from pdf2epub.epub import CSS, section_html
+
+        html = section_html({"id": "s01", "notes": [], "blocks": [
+            {"t": "eq", "tag": "(2.2)", "alt": "sum", "img": {"src": "images/e.png", "w": 10, "h": 10, "width_em": 5}},
+            {"t": "eq", "alt": "plain", "img": {"src": "images/f.png", "w": 10, "h": 10, "width_em": 5}}]})
+        self.assertIn('<p class="eq numbered"><span class="eqno">(2.2)</span><img', html)
+        self.assertIn('<p class="eq"><img', html)  # no number: centred as before
+        self.assertIn("p.eq.numbered { display: flex; align-items: center; }", CSS)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StackedScripts(unittest.TestCase):
+    """A superscript over a subscript, and the gap a slanted letter leaves before its script."""
+
+    @staticmethod
+    def chars(spec: list[tuple[str, float, str]]) -> list[Char]:
+        flags = {"": 0, "sup": FLAG_SUPERSCRIPT, "sub": FLAG_SUBSCRIPT}
+        return [Char(c, x, 0, x + (4 if kind == "" else 3), 10, 10 if kind == "" else 7, "f", flags[kind], 8)
+                for c, x, kind in spec]
+
+    def runs(self, spec):
+        return [(r["t"], r["s"]) for r in build_runs(_unstack_scripts(self.chars(spec)))]
+
+    def test_superscript_wider_than_the_subscript_under_it_stays_whole(self):
+        # book F: "−1" over "t" read "−", "t", a space, "1": the power was cut in two
+        got = self.runs([("W", 0, ""), ("−", 5, "sup"), ("t", 5.5, "sub"), (" ", 8.5, ""), ("1", 9, "sup"), ("x", 13, "")])
+        self.assertEqual(got, [("W", ""), ("−1", "sup"), ("t", "sub"), ("x", "")])
+
+    def test_script_stays_on_the_slanted_letter_before_it(self):
+        got = self.runs([("X", 0, ""), (" ", 4, ""), ("i", 6, "sup"), (" ", 9, ""), ("a", 14, "")])
+        self.assertEqual(got, [("X", ""), ("i", "sup"), (" a", "")])
+
+    def test_word_space_before_a_script_is_kept(self):
+        got = self.runs([("X", 0, ""), (" ", 4, ""), ("2", 10, "sup")])
+        self.assertEqual(got, [("X ", ""), ("2", "sup")])
+
+
+class StruckRelations(unittest.TestCase):
+    def test_slash_set_before_an_equals_sign_makes_not_equal(self):
+        # book F: "i ≠ k" read "i", a slash of no width, " = k", and showed as "i = k"
+        cs = [Char(c, 10 * k, 0, 10 * k + (0 if c == "\u0338" else 5), 10, 10, "f", 0, 8)
+              for k, c in enumerate("i\u0338 = k")]
+        self.assertEqual("".join(c.c for c in _negations(cs)), "i ≠ k")
+
+    def test_slash_before_a_letter_is_left_alone(self):
+        cs = [Char(c, 10 * k, 0, 10 * k + 5, 10, 10, "f", 0, 8) for k, c in enumerate("a\u0338b")]
+        self.assertEqual("".join(c.c for c in _negations(cs)), "a\u0338b")

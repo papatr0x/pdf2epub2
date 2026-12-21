@@ -63,6 +63,12 @@ div.index p.ix1 { padding-left: 2.5em; }
 div.index p.ix2 { padding-left: 3.5em; }
 div.index p.gap { margin-top: 0.9em; }
 p.eq .eqno { float: right; margin-left: 1em; }
+/* a numbered equation: the equation centred, its number at the right edge and level with
+   the equation's middle (readers without flex keep the float above) */
+p.eq.numbered { display: flex; align-items: center; }
+p.eq.numbered::before { content: ""; flex: 1 1 0; }
+p.eq.numbered > .eqbody, p.eq.numbered > img, p.eq.numbered > svg { order: 1; flex: 0 1 auto; min-width: 0; }
+p.eq.numbered > .eqno { order: 2; flex: 1 1 0; float: none; text-align: right; margin-left: 0.5em; }
 p.eq img { max-width: 100%; height: auto; vertical-align: middle; }
 svg.eq { max-width: 100%; vertical-align: middle; }
 div.box { border: 1px solid; padding: 0.4em 0.7em; margin: 1em 0; }
@@ -374,7 +380,11 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
             attr = f' class="{" ".join(classes)}"' if classes else ""
             tag = f'<span class="eqno">{escape(b["tag"])}</span>' if b.get("tag") else ""
             term = f'<span class="term">{runs_html(b["term"], sid)}</span> ' if b.get("term") else ""
-            parts.append(f"<p{attr}>{tag}{term}{runs_html(b['runs'], sid)}</p>".replace("\n", "<br/>"))
+            inner = f"{term}{runs_html(b['runs'], sid)}"
+            if tag and b.get("cls") == "eq":
+                attr = attr.replace('class="eq', 'class="eq numbered')
+                inner = f'<span class="eqbody">{inner}</span>'
+            parts.append(f"<p{attr}>{tag}{inner}</p>".replace("\n", "<br/>"))
         elif b["t"] == "table":
             if b.get("caption"):  # a side caption, set before the table as captions above it are
                 parts.append(f'<p class="small tcap">{runs_html(b["caption"], sid)}</p>')
@@ -390,13 +400,19 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
             if im["src"].endswith(".svg") and SVG_ROOT:
                 h = round(im["width_em"] / _aspect(im["src"]), 2)
                 style = f'width: {im["width_em"]}em; height: {h}em'
-                parts.append(f'<p class="eq">{tag}{inline_svg(im["src"], b["alt"], style, "eq")}</p>')
+                parts.append(f'<p class="eq{" numbered" if tag else ""}">{tag}'
+                             f'{inline_svg(im["src"], b["alt"], style, "eq")}</p>')
                 continue
-            parts.append(f'<p class="eq">{tag}<img src="../{escape(im["src"])}" alt="{escape(b["alt"])}" '
+            parts.append(f'<p class="eq{" numbered" if tag else ""}">{tag}<img src="../{escape(im["src"])}" alt="{escape(b["alt"])}" '
                          f'style="width: {im["width_em"]}em"/></p>')
         elif b["t"] == "fig":
             alt = escape(plain(b["caption"]) or "Figure")
-            imgs = "".join(f'<img src="../{escape(im["src"])}" alt="{alt}"/>' for im in b["images"])
+            imgs = "".join(
+                # text kept as a drawing of itself: set in the page like a formula, in the text's colour
+                inline_svg(im["src"], plain(b["caption"]) or "Figure",
+                           f'width: {im["width_em"]}em; height: {round(im["width_em"] / _aspect(im["src"]), 2)}em', "eq")
+                if im["src"].endswith(".svg") and SVG_ROOT and im.get("width_em")
+                else f'<img src="../{escape(im["src"])}" alt="{alt}"/>' for im in b["images"])
             cap = f"<figcaption>{runs_html(b['caption'], sid)}</figcaption>" if b["caption"] else ""
             fid = ""
             if b.get("number"):

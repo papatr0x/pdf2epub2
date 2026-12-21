@@ -239,7 +239,7 @@ def page_rows(page: pymupdf.Page, aliases: dict[str, str] | None = None) -> list
     rows = _merge_same_baseline([r for r in lines if r.horizontal]) + [r for r in lines if not r.horizontal]
     for row in rows:
         if row.horizontal:
-            row.chars = _implicit_spaces(row.chars)
+            row.chars = _implicit_spaces(_negations(row.chars))
             _script_shifts(row)
         row.letterspaced = _fix_letterspacing(row)
         row.runs = _build_runs(row.chars)
@@ -296,6 +296,30 @@ def _inline_fractions(page: pymupdf.Page, lines: list[Row]) -> None:
         chars = [(row, c) for row in lines if row.horizontal for c in row.chars if not c.c.isspace()]
 
 
+def _negations(chars: list[Char]) -> list[Char]:
+    """Typeset math strikes a relation out with a slash of no width set before it
+    ("i", slash, "=" for "i ≠ k"): written after the sign, as Unicode wants it, the
+    two make the struck sign; left before, the slash fell on the letter in front."""
+    out: list[Char] = []
+    k = 0
+    while k < len(chars):
+        c = chars[k]
+        j = k + 1
+        while c.c == "\u0338" and j < len(chars) and chars[j].c.isspace():
+            j += 1
+        if c.c == "\u0338" and j < len(chars):
+            struck = unicodedata.normalize("NFC", chars[j].c + "\u0338")
+            if len(struck) == 1:
+                if j > k + 1 and out and not out[-1].c.isspace():
+                    out.append(chars[k + 1])  # the space that stood between letter and sign
+                out.append(replace(chars[j], c=struck))
+                k = j + 1
+                continue
+        out.append(c)
+        k += 1
+    return out
+
+
 def _implicit_spaces(chars: list[Char]) -> list[Char]:
     """Typeset math spaces its symbols by position only ("f(3) ≥ f(f(2)) + 1" has no
     space characters): turn a clear gap between two glyphs into a space."""
@@ -333,19 +357,34 @@ def _script_shifts(row: Row) -> None:
 def _unstack_scripts(chars: list[Char]) -> list[Char]:
     """A superscript set over a subscript on the same glyph ("x" with "[k]" over "n,t")
     comes out interleaved, both being read left to right: each stretch of script glyphs
-    is put back as the superscript, then the subscript."""
+    is put back as the superscript, then the subscript. The gaps inside such a stack are
+    no word spaces (the wider script reaches past the other one: "−1" over "t" read
+    "−", "t", " ", "1"), nor is the small gap a slanted letter leaves before its script."""
+    def script(c: Char) -> bool:
+        return c.style in ("sup", "sub")
+
     out: list[Char] = []
     k = 0
     while k < len(chars):
-        if chars[k].style not in ("sup", "sub"):
-            out.append(chars[k])
+        c = chars[k]
+        if c.c.isspace() and out and not out[-1].c.isspace() and not script(out[-1]) and k + 1 < len(chars) \
+                and script(chars[k + 1]) and chars[k + 1].x0 - out[-1].x1 < 0.45 * out[-1].size:
+            k += 1  # "X [i]": the script belongs to the letter before it
+            continue
+        if not script(c):
+            out.append(c)
             k += 1
             continue
         end = k
-        while end < len(chars) and chars[end].style in ("sup", "sub"):
+        while end < len(chars) and (script(chars[end]) or (
+                chars[end].c.isspace() and end + 1 < len(chars) and script(chars[end + 1]))):
             end += 1
         run = chars[k:end]
-        out += [c for c in run if c.style == "sup"] + [c for c in run if c.style == "sub"]
+        marks = [x for x in run if not x.c.isspace()]
+        if len({x.style for x in marks}) == 2:  # a stack: its inner gaps are not spaces
+            out += [x for x in marks if x.style == "sup"] + [x for x in marks if x.style == "sub"]
+        else:
+            out += run
         k = end
     return out
 

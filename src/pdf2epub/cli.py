@@ -67,6 +67,9 @@ def stage_analyze(p: Paths, force: bool = True) -> None:
     print(f"[analyze] {p.params}")
 
 
+ENGINE = "zones"  # pages are split by the layout model first (zoned.py); "rows": the line-by-line extractor
+
+
 def stage_extract(p: Paths, drop_filler: bool = True) -> None:
     from pdf2epub.extract import extract
     from pdf2epub.review import load_overrides
@@ -74,7 +77,19 @@ def stage_extract(p: Paths, drop_filler: bool = True) -> None:
     if not p.params.exists():
         sys.exit(f"error: {p.params} not found: run the analyze stage first (pdf2epub without --from)")
 
-    doc, review = extract(p.pdf, read_json(p.params), load_overrides(p.overrides), p.dir, drop_filler)
+    from pdf2epub import layout
+
+    if ENGINE == "zones" and not layout.available():
+        print("[layout] mlx-vlm is not installed (`uv sync --extra local`): extracting line by line (--engine rows)")
+    if ENGINE == "zones" and layout.available():
+        from pdf2epub import zoned
+
+        t0 = time.time()
+        zones = layout.detect(p.pdf, p.dir / "layout.json")
+        print(f"[layout] {len(zones)} pages in {time.time() - t0:.1f}s")
+        doc, review = zoned.extract(p.pdf, read_json(p.params), load_overrides(p.overrides), p.dir, zones, drop_filler)
+    else:
+        doc, review = extract(p.pdf, read_json(p.params), load_overrides(p.overrides), p.dir, drop_filler)
     write_json(p.document, doc)
     write_json(p.review_json, review)
     n_blocks = sum(len(s["blocks"]) for s in doc["sections"])
@@ -200,10 +215,15 @@ def main() -> None:
     ap.add_argument("--from", dest="start", choices=STAGES, default="analyze", help="start at this stage")
     ap.add_argument("--no-validate", action="store_true", help="skip the validation stage")
     _filler_option(ap)
+    ap.add_argument("--engine", choices=["zones", "rows"], default="zones",
+                    help="zones (default): split each page with the layout model first (needs mlx-vlm, "
+                         "`uv sync --extra local`; without it, rows is used); rows: the line-by-line extractor")
     _assist_options(ap, "let a local model decide the pending review cases and check the figures (default: on when "
                    "mlx-vlm is installed, `uv sync --extra local`)")
     args = ap.parse_args()
     p = _paths(args)
+    global ENGINE
+    ENGINE = args.engine
     from pdf2epub.analyze import ScannedPdfError
 
     t0 = time.time()

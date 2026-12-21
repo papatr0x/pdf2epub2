@@ -18,6 +18,8 @@ src/pdf2epub/
   analyze.py    # stage 1: measure the PDF -> params.json, analysis.md
   textline.py   # char-level row rebuilding (accents, ligatures, spaces)
   extract.py    # stage 2: pages -> document.json, images/, review.json
+  layout.py     # the layout model: each page split into zones (text, formula, picture, table...), cached in layout.json
+  zoned.py      # stage 2, default engine: each zone written by its kind; --engine rows uses extract.py instead
   frontmatter.py # title/copyright/dedication pages: roles (analyze) and layouts (extract)
   vector.py     # line-art figure regions (clusters of drawings), shared by analyze/extract/validate
   review.py     # stage 3: ambiguous cases -> review.md; reads overrides.json
@@ -59,6 +61,7 @@ uv run pdf2epub "<file>.pdf" --reanalyze     # recompute params.json
 uv run pdf2epub "<file>.pdf" --from extract  # start at a given stage
 uv run pdf2epub-analyze|extract|review|build|validate "<file>.pdf"
 uv run pdf2epub "<file>.pdf" --no-assist     # without the local model (review cases use defaults)
+uv run pdf2epub "<file>.pdf" --engine rows   # the line-by-line extractor (also used when mlx-vlm is missing)
 uv run pdf2epub-assist "<file>.pdf"          # the same on an existing out/<book>/
 uv run python -m unittest discover tests     # unit tests (standard library only)
 ```
