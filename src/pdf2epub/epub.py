@@ -62,7 +62,7 @@ div.index p { text-indent: -1.5em; padding-left: 1.5em; margin: 0; text-align: l
 div.index p.ix1 { padding-left: 2.5em; }
 div.index p.ix2 { padding-left: 3.5em; }
 div.index p.gap { margin-top: 0.9em; }
-p.eq .eqno { margin-right: 1em; }
+p.eq .eqno { float: right; margin-left: 1em; }
 p.eq img { max-width: 100%; height: auto; vertical-align: middle; }
 svg.eq { max-width: 100%; vertical-align: middle; }
 div.box { border: 1px solid; padding: 0.4em 0.7em; margin: 1em 0; }
@@ -374,7 +374,6 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
             attr = f' class="{" ".join(classes)}"' if classes else ""
             tag = f'<span class="eqno">{escape(b["tag"])}</span>' if b.get("tag") else ""
             term = f'<span class="term">{runs_html(b["term"], sid)}</span> ' if b.get("term") else ""
-            # an equation's number goes on its left, in the text column
             parts.append(f"<p{attr}>{tag}{term}{runs_html(b['runs'], sid)}</p>".replace("\n", "<br/>"))
         elif b["t"] == "table":
             if b.get("caption"):  # a side caption, set before the table as captions above it are

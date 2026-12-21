@@ -288,12 +288,15 @@ class EquationNumberInTheMargin(unittest.TestCase):
         # integral, counted as running text sharing its line
         self.check(self.convert(apart=False, limit=True), ("(2.1)", "(2.2)"))
 
-    def test_number_goes_on_the_left_of_its_equation(self):
+    def test_number_goes_on_the_right_of_its_equation(self):
         from pdf2epub.epub import section_html
 
         html = section_html({"id": "s01", "notes": [], "blocks": [{"t": "p", "cls": "eq", "tag": "(2.1)",
                                                       "runs": [{"t": "p(a) = b", "s": ""}]}]})
+        # floated right, it comes first so that it shares the equation's line
         self.assertRegex(html, r'<p class="eq"><span class="eqno">\(2\.1\)</span>p\(a\) = b</p>')
+        from pdf2epub.epub import CSS
+        self.assertIn("p.eq .eqno { float: right", CSS)
 
 
 if __name__ == "__main__":
