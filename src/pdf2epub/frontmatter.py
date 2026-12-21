@@ -23,7 +23,7 @@ from pdf2epub.textline import Row, build_runs
 KEEP = ("blurb", "title", "copyright", "dedication")
 CONTENTS = re.compile(r"^(table of )?contents$|^contenidos?$|^índice general$|^inhalt(sverzeichnis)?$", re.I)
 COPYRIGHT = re.compile(r"©|\bISBN\b|all rights reserved|todos los derechos", re.I)
-# headings that open the book's own text before its contents page (Springer puts the
+# headings that open the book's own text before its contents page (one publisher puts the
 # forewords and the preface first): those pages are extracted as body sections
 OWN_TEXT = re.compile(r"^(forewords?|preface|acknowledge?ments?|introduction|prologue|about the authors?"
                       r"|prefacio|pr[óo]logo|agradecimientos|vorwort|einleitung)\b", re.I)
@@ -51,7 +51,7 @@ def detect(pages: list[tuple[int, list[Row]]], body_size: float, body_font: str,
     """Roles for the pages before the first page of running body text.
 
     ``boilerplate``: patterns of the publisher's repeated lines; a chapter opening
-    that carries "© Springer-Verlag London 2014" in its footer is no copyright page."""
+    that carries "© Example-Verlag London 2014" in its footer is no copyright page."""
     boiler = [re.compile(b) for b in boilerplate]
     _copyright = lambda rows: _copyright_page([r for r in rows if not any(b.match(r.text.strip()) for b in boiler)])  # noqa: E731
     # a copyright or contents page further on means the front matter reaches it, even past
@@ -140,7 +140,7 @@ def refine_title(current: str, rows: list[Row]) -> str:
 
 
 # between names: "and", "&", a comma, or a dot/bullet (U+FFFD: a separator glyph the
-# PDF's font gives no character for, as in "Claes Wohlin \ufffd Per Runeson")
+# PDF's font gives no character for, as in "Carl First \ufffd Per Second")
 AUTHOR_JOIN = re.compile(r",?\s+(?:and|&|y|und|et)\s+|,\s+|\s*[\ufffd•·∙]\s*")
 
 
@@ -157,7 +157,7 @@ def split_names(line: str) -> list[str]:
 
 def refine_authors(current: str, rows: list[Row]) -> list[str]:
     """The title page's author line when it names the PDF's author among others
-    ("Elena Bodrova and Deborah Leong" where the metadata kept only the first)."""
+    ("Ann Author and Beth Writer" where the metadata kept only the first)."""
     for r in rows:
         names = split_names(r.text)
         if len(names) > 1 and _norm(current) in map(_norm, names):
@@ -201,7 +201,7 @@ def _groups(rows: list[Row], join_lines: bool, right: float | None = None) -> li
         g = groups[-1] if groups else None
         gap = r.y0 - g["y1"] if g else 0.0
         spaced = not join_lines and gap > lead + 0.25 * size
-        # judged on the whole printed line so far, wraps joined ("Title: ... / Elena Bodrova & Deborah Leong.")
+        # judged on the whole printed line so far, wraps joined ("Title: ... / Ann Author & Beth Writer.")
         kind = boundaries.line_break(g["line"], r.text) if g and not join_lines else None
         if g and g["size"] == size and g["font"] == r.font and gap < 0.8 * size and not spaced \
                 and kind != "paragraph":  # "...reserved by the Publisher. / The use of ...": a <p> each
@@ -209,7 +209,7 @@ def _groups(rows: list[Row], join_lines: bool, right: float | None = None) -> li
                 last = g["runs"][-1]
                 last["t"] = last["t"].rstrip(" ") if last["t"].strip() else last["t"]
                 if split_names(g["last"].text) and split_names(r.text):
-                    g["runs"].append({"t": NAME_SEP, "s": ""})  # "... Per Runeson / Martin Höst ..."
+                    g["runs"].append({"t": NAME_SEP, "s": ""})  # "... Per Second / Max C. Third ..."
                 elif last["t"].rstrip().endswith("\xad"):  # a word split by a soft hyphen
                     last["t"] = last["t"].rstrip()[:-1]
                 elif last["t"].rstrip().endswith("-"):  # "cultural-|historical" stays one word
@@ -287,7 +287,7 @@ def _parts_at(r: Row, x: float) -> bool:
 
 def column_start(rows: list[Row]) -> float | None:
     """Where a second column starts, if several lines part at the same place (address
-    blocks set side by side: "Claes Wohlin      Magnus C. Ohlsson")."""
+    blocks set side by side: "Carl First      Max C. Third")."""
     starts: dict[int, int] = {}
     for r in rows:
         chars = [c for c in r.chars if not c.c.isspace()]

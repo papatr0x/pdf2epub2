@@ -47,31 +47,31 @@ class ReaderSettings(unittest.TestCase):
 
 class KeptLineBreaks(unittest.TestCase):
     def test_wrapped_copyright_lines_are_inside_a_sentence(self):
-        # Tao's copyright page kept the printed lines of one sentence
+        # book B's copyright page kept the printed lines of one sentence
         html = ("<p>All rights reserved. No part of this publication may be reproduced,<br/>"
                 "stored in a retrieval system, or transmitted, in any form or by any means,<br/>"
-                "without the prior permission in writing of Oxford University Press</p>")
+                "without the prior permission in writing of Example University Press</p>")
         inside, between = line_breaks([html])
         self.assertEqual(len(inside), 2)
         self.assertEqual(between, [])
 
     def test_line_ending_in_a_little_word_is_inside_a_sentence(self):
-        # Tao's epigraph attribution broken inside the title of the work
-        html = ("<p class=\"attrib\"><em>Bernard le Bovier de Fontenelle</em>, 1729, ‘Preface sur "
-                "l’Utilite des<br/>Mathematiques et la Physique’, translated by F. Cajori</p>")
+        # book B's epigraph attribution broken inside the title of the work
+        html = ("<p class=\"attrib\"><em>A. N. Author</em>, 1801, ‘Essai sur "
+                "l’art des<br/>machines et la physique’, translated by B. Reader</p>")
         self.assertEqual(len(line_breaks([html])[0]), 1)
 
     def test_paragraphs_joined_by_a_break_are_between_sentences(self):
-        # Springer copyright: two paragraphs in one <p>
-        html = ("<p>© Springer-Verlag London 2014, all rights for translation reserved by the publisher.<br/>"
+        # one publisher copyright: two paragraphs in one <p>
+        html = ("<p>© Example-Verlag London 2014, all rights for translation reserved by the publisher.<br/>"
                 "The use of general descriptive names in this publication does not imply anything.</p>")
         inside, between = line_breaks([html])
         self.assertEqual((len(inside), len(between)), (0, 1))
 
     def test_short_set_lines_are_left_alone(self):
         # an address and a signature: each line was set on its own
-        address = "<p>Justin Zobel<br/>Department of Computing<br/>and Information Systems<br/>Australia</p>"
-        signature = "<p class=\"signature\">Prof. Claes Wohlin,<br/>Prof. Per Runeson, and<br/>Dr. Anders Wesslén</p>"
+        address = "<p>Jane Example<br/>Department of Computing<br/>and Information Systems<br/>Australia</p>"
+        signature = "<p class=\"signature\">Prof. Carl First,<br/>Prof. Per Second, and<br/>Dr. Lena Öberg</p>"
         self.assertEqual(line_breaks([address, signature]), ([], []))
 
     def test_title_label_over_title_is_left_alone(self):
@@ -98,7 +98,7 @@ class Coverage(unittest.TestCase):
         self.book = epub(body="<p>plain words here run along the line</p>")
 
     def test_text_inside_a_figure_image_is_not_missing(self):
-        # Experimentation p190: tool output shown in Fig. 13.3 counted as 24 lost words
+        # book D p190: tool output shown in Fig. 13.3 counted as 24 lost words
         from pdf2epub.validate import coverage, figure_boxes
         _, before = coverage(self.pdf, self.params, self.book)
         self.assertLess(before, 100)

@@ -1,7 +1,7 @@
 """Whole-book comparison against a baseline, with a short report.
 
 The excerpts check the hard pages fast; this converts every book of
-``tests/excerpts.json`` whole, with no model, and reports how far the result moved
+``local/excerpts.json`` whole, with no model, and reports how far the result moved
 from a baseline: pages changed per book and the validation figures that changed.
 The report is a few lines per book, so reading it costs little; ``show`` prints the
 block diff of the pages asked for.

@@ -33,7 +33,7 @@ def fraction_page(num_size: float) -> pymupdf.Page:
 
 class InlineFractions(unittest.TestCase):
     def test_stacked_fraction_in_a_line_becomes_text(self):
-        # Tao p30: "the fact that 1/1 + 1/2 + 1/3 + · · ·" came out "1 3 + · · ·"
+        # book B p30: "the fact that 1/1 + 1/2 + 1/3 + · · ·" came out "1 3 + · · ·"
         texts = [r.text for r in page_rows(fraction_page(7.9))]
         line = next(t for t in texts if t.startswith("the sum"))
         self.assertIn("1/2", line)
@@ -47,7 +47,7 @@ class InlineFractions(unittest.TestCase):
 
 class ItalicBeforeExponent(unittest.TestCase):
     def test_parenthesis_gets_italic_correction(self):
-        # Tao p34: "(n − 2)²", the italic ")" leaned into the exponent
+        # book B p34: "(n − 2)²", the italic ")" leaned into the exponent
         html = runs_html([{"t": "(n", "s": "i"}, {"t": " − 2", "s": ""}, {"t": ")", "s": "i"},
                           {"t": "2", "s": "sup"}], "s1")
         self.assertIn('<em class="ic">)</em><sup>2</sup>', html)
@@ -88,7 +88,7 @@ class StubMath:
 
 class UndecodedGlyphs(unittest.TestCase):
     def test_token_with_undecoded_glyph_is_an_image(self):
-        # Writing p134: "low Σ1000" then "i/1000. Nor is it" with no space characters
+        # book E p134: "low Σ1000" then "i/1000. Nor is it" with no space characters
         line = row(chars("low", 50, 100) + chars("\ufffd1000.Nor", 70, 100, gap_at="N"))
         stub = StubMath()
         runs = Extractor._glyph_runs(stub, None, 0, line)
@@ -98,7 +98,7 @@ class UndecodedGlyphs(unittest.TestCase):
         self.assertIn("Nor", text)
 
     def test_line_of_math_takes_its_limits(self):
-        # Writing p273: "(c) Σ_{j=1}^{k-1} v_j" came out as "(c) �k−1" and "j=1" apart
+        # book E p273: "(c) Σ_{j=1}^{k-1} v_j" came out as "(c) �k−1" and "j=1" apart
         page = pymupdf.open().new_page()
         host = row(chars("(c) \ufffdk−1", 50, 100))
         limit = row(chars("j=1", 70, 106, size=7))
@@ -112,13 +112,13 @@ class UndecodedGlyphs(unittest.TestCase):
 
 class MathLines(unittest.TestCase):
     def test_line_of_math_is_not_prose(self):
-        # Tao p73: a full-width equation, then "and so we can expand out Y as"
+        # book B p73: a full-width equation, then "and so we can expand out Y as"
         eq = {"t": "p", "runs": [{"t": "(A1 − Ai) · (A1 − Ai) = 2 − 2A1 · Ai", "s": ""}]}
         after = {"t": "p", "runs": [{"t": "and so we can expand out Y as", "s": ""}]}
         self.assertFalse(boundaries.suspicious(eq, after))
 
     def test_lines_all_in_math_type_make_a_display(self):
-        # Experimentation p141: "d = ...", "Sd = 27.358", "t0 = 0.39" set at the
+        # book D p141: "d = ...", "Sd = 27.358", "t0 = 0.39" set at the
         # paragraph indent, one paragraph each
         pages = [body(2) + [(LEFT + 15, "s = 27.358", 10, "symb"), (LEFT + 15, "t = 0.39", 10, "symb")]
                  + body(1)]

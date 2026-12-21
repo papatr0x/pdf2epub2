@@ -17,14 +17,14 @@ only, open questions listed in the report), so the tests run without MLX.
   names in a signature, "Chapter 1" over the title, author over work in an
   attribution, one item per line in a cell, verse). A line that fills its block's
   measure was wrapped by the typesetter and is joined to the next. A paragraph break
-  is a new `<p>`, never a `<br/>`. Known offenders: Tao and Tools copyright pages,
-  Tao's Fontenelle attribution ("Utilite des / Mathematiques"), the Springer
-  copyright paragraphs joined with `<br/>` (Experimentation, Writing), a cell of a
-  Tools table (s21, "rules for action. / Children may play") to check.
+  is a new `<p>`, never a `<br/>`. Known offenders: book B and book C copyright pages,
+  book B's epigraph attribution (a title broken after "des"), one publisher's
+  copyright paragraphs joined with `<br/>` (book D, book E), a cell of a
+  book C table (two sentences wrapped in one cell) to check.
 - Every bug found gets a regression test that fails without the fix.
 
 ## Measurements (2026-12-20)
-- Full conversion without the model: 14 s for Writing (~290 pages). The script is
+- Full conversion without the model: 14 s for book E (~290 pages). The script is
   cheap; the model is the expensive part, so it is spent only on doubts.
 - Model load ~3 s. Page classified at 400 px with a closed prompt: 0.47 s; right on
   page kind for about 30 of 35 labelled pages, but those are kinds the script already
@@ -32,7 +32,7 @@ only, open questions listed in the report), so the tests run without MLX.
   columns and rotation; invents text when asked to read. A whole-book pass would cost
   ~10x the conversion for little gain, so it is dropped.
 - Closed question on a 2x crop ("does the text below the mark continue the
-  paragraph?"): ~0.25 s, 5 of 6 right on Writing's open paragraph breaks.
+  paragraph?"): ~0.25 s, 5 of 6 right on book E's open paragraph breaks.
   Too few cases to trust: see the evaluation set below.
 
 ## Architecture
@@ -90,7 +90,7 @@ Vertical slices: each phase ends with something that runs end to end and is meas
   the EPUB has no font files nor `font-family`, all as validation findings.
 - **F1 First question, end to end.** (done 2026-12-20; see Status: geometry, not the model) Provenance on blocks; question/answer framework
   and cache; paragraph boundaries from the suspicious-break finding; `boundaries`
-  overrides applied by extract; evaluation set (Writing's open breaks are the first
+  overrides applied by extract; evaluation set (book E's open breaks are the first
   cases; the unfinished `extract.py` work is reviewed against this approach and kept
   only where a heuristic is clearly right).
 - **F2 (done 2026-12-20) Line breaks.** Geometric rule (a line that fills the measure is joined,
@@ -102,12 +102,12 @@ Vertical slices: each phase ends with something that runs end to end and is meas
 
 ## Status
 - F0: `v1-baseline` tag (8f350e8), branch `refactor/unattended`; the unfinished
-  paragraph-break work of `extract.py` is in `git stash` ("wip: Writing paragraph
+  paragraph-break work of `extract.py` is in `git stash` ("wip: book E paragraph
   breaks"). `pdf2epub-compare` runs the five books in ~25 s and is deterministic
   (two runs: 0 changes). The EPUBs made before the refactor are kept in
   `compare/saved/`. Validation now fails on reader overrides (none in the five
-  books) and reports kept line breaks: inside a sentence Tao 7, Tools 1; between
-  sentences Tao 1, Tools 4, Writing 2, Experimentation 2. They become major errors
+  books) and reports kept line breaks: inside a sentence book B 7, book C 1; between
+  sentences book B 1, book C 4, book E 2, book D 2. They become major errors
   once F2 fixes them.
 - F1: paragraph breaks that read as one sentence (no closing mark, then lowercase).
   48 such breaks in the five books: 25 are pieces of formulas (left open), 23 prose,
@@ -119,14 +119,14 @@ Vertical slices: each phase ends with something that runs end to end and is meas
   model; `overrides.json` `boundaries` overrides it. Blocks now carry `_first`,
   `_last`, `_lines`, `_right`, `_column` in document.json for this.
   Bugs met on the way, each with a test: run-in terms set in another style with no
-  full stop (Writing p184); a paragraph after a list item glued to the item
-  (Experimentation p210); text running between far pages of an excerpt; a ragged
-  template's widest line taken as a set-in passage's measure (Experimentation p105,
-  p163, p165; Tools p55's chapter list).
+  full stop (book E p184); a paragraph after a list item glued to the item
+  (book D p210); text running between far pages of an excerpt; a ragged
+  template's widest line taken as a set-in passage's measure (book D p105,
+  p163, p165; book C p55's chapter list).
   Lesson for the plan: try the geometry before the model, and measure the model on
   labelled cases before trusting it; a question that is ambiguous in words (one
   sentence vs one line) cannot be fixed by prompting.
-  Known, not fixed: items of several paragraphs (Tools p138, Writing p30/39) are
+  Known, not fixed: items of several paragraphs (book C p138, book E p30/39) are
   kept as one paragraph each; the 25 formula pieces stay as split paragraphs.
 - F2: printed line breaks. One rule, `boundaries.line_break`, used by extraction and
   validation alike: a break runs on inside a sentence (next line lowercase, or the line
@@ -135,7 +135,7 @@ Vertical slices: each phase ends with something that runs end to end and is meas
   line, a name over a title, a record field). Applied to copyright pages (judged on
   the printed line with its wraps joined), attributions under quotations, and grid
   table cells (where the next word would not have fitted, the line only wrapped:
-  Tools p202). Baseline: 8 breaks inside sentences, 9 between; now 0 and 0 in all
+  book C p202). Baseline: 8 breaks inside sentences, 9 between; now 0 and 0 in all
   five books. A break inside a sentence now fails validation.
 - F3: again data and geometry before the model.
   Hyphens: when neither spelling is in the book and a part is a word of its own, the
@@ -145,25 +145,25 @@ Vertical slices: each phase ends with something that runs end to end and is meas
   "state-of-the-art", "cross-referencing").
   Crops: a drawing whose ink runs into an edge of its rendered crop was cut there;
   extract widens that edge (up to 3 x 12 pt), taking in a label the lines run up to.
-  Of 105 figures, 3 touch an edge: 2 were cut (Experimentation Fig. 6.1, whose label
+  Of 105 figures, 3 touch an edge: 2 were cut (book D Fig. 6.1, whose label
   "Experiment objective" had leaked into the text) and are fixed; one only reaches
-  it (Tao p103 arrowheads). No figure check by the model is needed for these.
+  it (book B p103 arrowheads). No figure check by the model is needed for these.
   Headings: no open heading-case question in any of the five books; left as is.
   Items of several paragraphs: an item's line set short, then two hanging lines,
   starts another paragraph of the item (`item-more`, a `<p>` inside the `<li>`):
-  Tools p138-141, p200, p221; Writing p30, p39-40, exercises 19 and 26.
+  book C p138-141, p200, p221; book E p30, p39-40, exercises 19 and 26.
   Not done: the stash's small-group size split (no case found that needs it).
 - F4: the pages that leave a book's profile (under 80 characters of text, not a
   filler page) were listed in all five books: 27 pages, every one already handled by
   a rule (covers, half titles, "This page intentionally left blank", part title
   pages, a lone bullet). Filler pages (no text, a picture that recurs on 3+ such
-  pages) are found exactly (Tools 8, the others 0). So the model page pass was
+  pages) are found exactly (book C 8, the others 0). So the model page pass was
   dropped: it would have nothing to decide. Filler pages are now left out by default;
   `--keep-filler-pages` keeps them (`--drop-filler-pages` is still accepted).
 - F5: the five books against `v1-baseline`, with no model and no hand overrides
   beyond those saved before the refactor:
 
-  | | Austria | Tao | Tools | Experimentation | Writing |
+  | | book A | book B | book C | book D | book E |
   |---|---|---|---|---|---|
   | epubcheck errors | 0 | 0 | 0 | 0 | 0 |
   | word coverage | 100% | 100% | 100% | 99.80% | 100% |
@@ -180,31 +180,31 @@ Vertical slices: each phase ends with something that runs end to end and is meas
   no dehyphenation ("ad- ministrative", "individ- ual"); a hyphen is now kept only
   when what follows is a word, the compound goes on, or the book opens other
   compounds with the same head ("meta-analysis" -> "meta-|analysts").
-  Minor, open: formulas flattened to text where the PDF has no math fonts (Writing
-  p135, p273); Experimentation's coverage gap (99.80%, as in the baseline) is column names of data tables and code ("atmdef", "pevent").
+  Minor, open: formulas flattened to text where the PDF has no math fonts (book E
+  p135, p273); book D's coverage gap (99.80%, as in the baseline) is column names of data tables and code ("atmdef", "pevent").
 - After F5, formulas: text where text can say them, an image where it cannot.
-  Display equations inside boxes (Tao's Problem and Exercise boxes) went through
+  Display equations inside boxes (book B's Problem and Exercise boxes) went through
   no equation detection and came out flattened ("1 a + 1c = b + 1 1 (12)"); each box
   is now searched with its own margins. A fraction stacked inside a line of text,
   in small type over a short bar, becomes "1/2" on the line, with parentheses
   around a compound part ("(n(n+1)+1)/2"); math the PDF scrambles is left to the
   formula images. An italic parenthesis before an exponent gets the italic
-  correction ("(n − 2)²"). Tao's suspicious breaks 4 -> 1, Writing's 15 -> 11.
-  "(square)?)" on Tao p34 is the printed book's own typo.
+  correction ("(n − 2)²"). book B's suspicious breaks 4 -> 1, book E's 15 -> 11.
+  "(square)?)" on book B p34 is the printed book's own typo.
   pdf2epub-compare now clears a book's output before converting it, so a failed
   run cannot leave the previous result to be compared.
 - Formulas the PDF breaks apart. Lines set wholly in math type at the paragraph
-  indent ("S_d = 27.358", Experimentation) seed a display too, and a display grows
+  indent ("S_d = 27.358", book D) seed a display too, and a display grows
   over math rows with at most one prose word, never over a line of prose. A line of
   math with glyphs the PDF does not decode becomes one inline image with its limits,
-  scripts and big delimiters (Writing's exercise list "(c) Σ v_j < x ≤ Σ v_j"); the
+  scripts and big delimiters (book E's exercise list "(c) Σ v_j < x ≤ Σ v_j"); the
   item mark and a few leading words stay text. Any other token holding such a glyph
   ("Θ(g(n))") is drawn as a small image: no "�" is left in any book's text. Equation
   crops stop at the line above's descenders and leave out other lines' glyphs.
-  Suspicious breaks: Tao 0, Experimentation 0, Writing 2 (one "bad example"
+  Suspicious breaks: book B 0, book D 0, book E 2 (one "bad example"
   paragraph on p135 whose two sums the PDF interleaves across rows).
 - Word coverage leaves out text shown inside figure images (their crop is recorded
-  with the image) and words drawn as formula images: Experimentation's 109 "missing"
+  with the image) and words drawn as formula images: book D's 109 "missing"
   words were Fig. 13.3's tool output and scrambled math; 1 is left.
 - Doubtful hyphens with the page in view: asked again with a picture of the lines
   around the break when the words alone leave the case open. Measured on 32 cases

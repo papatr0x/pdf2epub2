@@ -175,7 +175,7 @@ def _boilerplate_patterns(doc: pymupdf.Document, pages: list[tuple[int, list[Row
             if any(COPYRIGHT_MARK.search(t) for t in side):
                 stamped.update(side)
     threshold = max(3, 0.2 * doc.page_count)
-    # a chapter's opening page may carry the publisher's footer ("..., DOI ..., © Springer"):
+    # a chapter's opening page may carry the publisher's footer ("..., DOI ..., © Publisher"):
     # a few pages are enough when the footer names the copyright
     return [
         "^" + re.escape(t).replace("\\#", "#").replace("#", r"\d+") + "$"
@@ -292,14 +292,34 @@ def _caption_regex(horiz: list[tuple[int, Row]]) -> tuple[str, Counter]:
     return r"^(" + "|".join(re.escape(w) for w in words) + r")" + CAPTION_NUMBER, counts
 
 
+COVER_TEXT = 120  # characters: a title, an author, an edition set over the cover picture
+
+
 def _cover_page(doc: pymupdf.Document, pages: list[tuple[int, list[Row]]]) -> int | None:
+    """The first of the opening pages that is a picture: one image over most of the
+    page with next to no text, or images that together cover nearly all of it with a
+    short text set over them (book E's cover: 11 pieces, title and author as text)."""
     for i in range(min(3, doc.page_count)):
         page = doc[i]
-        infos = page.get_image_info()
+        rects = [pymupdf.Rect(x["bbox"]) & page.rect for x in page.get_image_info()]
+        if not rects:
+            continue
         text = sum(len(r.text.strip()) for r in pages[i][1])
-        if infos and text < 20 and max(abs(pymupdf.Rect(x["bbox"])) for x in infos) > 0.6 * abs(page.rect):
+        if text < 20 and max(abs(r) for r in rects) > 0.6 * abs(page.rect):
+            return i
+        if text < COVER_TEXT and _image_cover(page.rect, rects) > 0.85:
             return i
     return None
+
+
+def _image_cover(area: pymupdf.Rect, rects: list[pymupdf.Rect], n: int = 40) -> float:
+    """The share of ``area`` under any of ``rects``, sampled on an n x n grid."""
+    hit = 0
+    for a in range(n):
+        for b in range(n):
+            pt = pymupdf.Point(area.x0 + (a + 0.5) * area.width / n, area.y0 + (b + 0.5) * area.height / n)
+            hit += any(pt in r for r in rects)
+    return hit / (n * n)
 
 
 def _metadata(doc: pymupdf.Document, pdf_path: Path, body: list[tuple[int, Row]]) -> dict:

@@ -94,20 +94,20 @@ class Hyphens(unittest.TestCase):
 
 class Headings(unittest.TestCase):
     def test_model_only_names_the_proper_nouns(self):
-        case = {"type": "heading_case", "key": "the babenbergs, 1000–1278"}
-        model = FakeModel({"babenbergs": "Babenbergs"})
-        self.assertEqual(heading_answer(model, case, "Austria"), "The Babenbergs, 1000–1278")
+        case = {"type": "heading_case", "key": "the medici, 1434–1737"}
+        model = FakeModel({"medici": "Medici"})
+        self.assertEqual(heading_answer(model, case, "A History"), "The Medici, 1434–1737")
 
     def test_names_match_through_punctuation(self):
         """Regression: a word printed with a comma or quotes, or named with markup,
         was not matched."""
-        case = {"type": "heading_case", "key": "“red vienna,” 1919–1934"}
-        model = FakeModel({"vienna": "**Vienna.**"})
-        self.assertEqual(heading_answer(model, case, "Austria"), "“Red Vienna,” 1919–1934")
+        case = {"type": "heading_case", "key": "“golden prague,” 1346–1378"}
+        model = FakeModel({"prague": "**Prague.**"})
+        self.assertEqual(heading_answer(model, case, "A History"), "“Golden Prague,” 1346–1378")
 
     def test_none_gives_sentence_case(self):
         case = {"type": "heading_case", "key": "culture wars, 1927–1938"}
-        self.assertEqual(heading_answer(FakeModel({"culture": "none"}), case, "Austria"), "Culture wars, 1927–1938")
+        self.assertEqual(heading_answer(FakeModel({"culture": "none"}), case, "A History"), "Culture wars, 1927–1938")
 
 
 class Figures(unittest.TestCase):
@@ -227,7 +227,7 @@ class CropRendering(unittest.TestCase):
     """Regressions found on real pages, rebuilt on small synthetic ones."""
 
     def test_stamp_removal_keeps_a_label_it_brushes(self):
-        """Austria Map 6: the download stamp touched the "S" of "SWITZ."; redacting the
+        """book A Map 6: the download stamp touched the "S" of "SWITZ."; redacting the
         stamp's line box removed the S too. Only the middles of its glyphs go."""
         import pymupdf
         from pdf2epub.extract import furniture_in, has_ink
@@ -255,7 +255,7 @@ class CropRendering(unittest.TestCase):
         self.assertEqual(out, pymupdf.Rect(98, 88, 202, 202))
 
     def test_running_head_stops_the_edge(self):
-        """Experimentation Fig. 13.1: widening up reached the running head and kept a
+        """book D Fig. 13.1: widening up reached the running head and kept a
         sliver of it. Page furniture is a blocker."""
         import pymupdf
         page = pymupdf.open().new_page(width=300, height=400)
@@ -266,7 +266,7 @@ class CropRendering(unittest.TestCase):
         self.assertEqual(out.y0, head.y1 + 1)
 
     def test_own_caption_is_not_swallowed(self):
-        """Experimentation Fig. 13.1: asked to widen the bottom, the crop took in half a
+        """book D Fig. 13.1: asked to widen the bottom, the crop took in half a
         line of its own caption: a stroke right on the edge counted as ink beyond it.
         Text outside the figure blocks the edge, and the strip skips 1 pt at the edge."""
         import pymupdf

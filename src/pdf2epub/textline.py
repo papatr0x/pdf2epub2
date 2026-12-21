@@ -182,7 +182,7 @@ def _scrambled_twins(a: str, b: str) -> bool:
 def font_aliases(doc: pymupdf.Document) -> dict[str, str]:
     """Text font names that stand for one same font, mapped to the first met.
 
-    Some PDFs (Springer's, chapter by chapter) give the same embedded font a new
+    Some PDFs (one publisher's, chapter by chapter) give the same embedded font a new
     scrambled prefix in every chapter; the styles found by name (body text, headings)
     then hold for one chapter only. Fonts whose descriptors match in every metric and
     whose names differ only in such a prefix are one font."""
@@ -251,7 +251,7 @@ INLINE_FRACTION = 0.85  # numerator and denominator smaller than the line's text
 
 
 def _inline_fractions(page: pymupdf.Page, lines: list[Row]) -> None:
-    """A fraction stacked inside a line of text (Tao p30: "the fact that 1/1 + 1/2 + 1/3
+    """A fraction stacked inside a line of text (book B p30: "the fact that 1/1 + 1/2 + 1/3
     + · · · + (1/p − 1) = 0") becomes "1/2" on the line, at the bar's place: its small
     numerator and denominator, set above and below a short bar, would otherwise scatter
     into the line and the rows around it. A display fraction, set at full size, is left
