@@ -6,11 +6,12 @@ import unittest
 
 import pymupdf
 
-from pdf2epub import boundaries
+from pdf2epub import boundaries, zoned
 from pdf2epub.epub import runs_html
-from pdf2epub.extract import Extractor
+from pdf2epub.extract import PageReader
+from pdf2epub.layout import Zone
 from pdf2epub.textline import FLAG_SUBSCRIPT, FLAG_SUPERSCRIPT, Char, Row, _negations, _unstack_scripts, build_runs, page_rows
-from tests.synthetic import LEFT, body, convert
+from tests.synthetic import LEFT, body, convert, zone
 
 
 def fraction_page(num_size: float) -> pymupdf.Page:
@@ -74,7 +75,7 @@ def row(cs: list[Char]) -> Row:
 
 
 class StubMath:
-    """What the math passes need of the extractor; images are recorded, not drawn."""
+    """What the math passes need of PageReader; images are recorded, not drawn."""
     raw_math: set = set()
     p = {"body_size": 10}
 
@@ -91,23 +92,11 @@ class UndecodedGlyphs(unittest.TestCase):
         # book E p134: "low Σ1000" then "i/1000. Nor is it" with no space characters
         line = row(chars("low", 50, 100) + chars("\ufffd1000.Nor", 70, 100, gap_at="N"))
         stub = StubMath()
-        runs = Extractor._glyph_runs(stub, None, 0, line)
+        runs = PageReader.glyph_runs(stub, None, 0, line)
         self.assertEqual(stub.images, ["\ufffd1000"])
         text = "".join(r["t"] for r in runs if not r.get("src"))
         self.assertNotIn("\ufffd", text)
         self.assertIn("Nor", text)
-
-    def test_line_of_math_takes_its_limits(self):
-        # book E p273: "(c) Σ_{j=1}^{k-1} v_j" came out as "(c) �k−1" and "j=1" apart
-        page = pymupdf.open().new_page()
-        host = row(chars("(c) \ufffdk−1", 50, 100))
-        limit = row(chars("j=1", 70, 106, size=7))
-        kinds = {id(host): "item", id(limit): "small"}
-        stub = StubMath()
-        taken = Extractor._math_lines(stub, page, 0, [host, limit], kinds)
-        self.assertEqual(taken, [limit])
-        self.assertEqual(host.runs[0]["t"], "(c) ")
-        self.assertEqual(stub.images, ["\ufffdk−1j=1"])
 
 
 class MathLines(unittest.TestCase):
@@ -122,11 +111,10 @@ class MathLines(unittest.TestCase):
         # paragraph indent, one paragraph each
         pages = [body(2) + [(LEFT + 15, "s = 27.358", 10, "symb"), (LEFT + 15, "t = 0.39", 10, "symb")]
                  + body(1)]
-        doc = convert(pages)
-        kinds = [b["t"] for s in doc["sections"] for b in s["blocks"] if b["t"] != "pb"]
-        self.assertIn("eq", kinds)
-        self.assertEqual(kinds.count("eq"), 1)
-
+        n = len(body(2))
+        doc = convert(pages, zones={0: [zone("formula", n, n + 1)]})
+        found = [b.get("cls", b["t"]) for s in doc["sections"] for b in s["blocks"] if b["t"] != "pb"]
+        self.assertEqual(found.count("eq"), 2)  # a line each
 
 
 class AccentedMathLetters(unittest.TestCase):
@@ -195,7 +183,6 @@ class DisplayUnderProse(unittest.TestCase):
         from pathlib import Path
 
         from pdf2epub.analyze import analyze
-        from pdf2epub.extract import extract
         from tests.synthetic import FONT, LEADING, RIGHT, SIZE, blocks
 
         doc = pymupdf.open()
@@ -210,6 +197,7 @@ class DisplayUnderProse(unittest.TestCase):
             x += pymupdf.get_text_length(t, fontname=font, fontsize=SIZE)
         page.insert_text((RIGHT - pymupdf.get_text_length("sum", FONT, SIZE), y), "sum", fontname=FONT, fontsize=SIZE)
         y += LEADING
+        boxes = {0: [zone("formula", len(body(2)) + 1, len(body(2)) + 1, LEFT + 70, LEFT + 160)]}
         page.insert_text((LEFT + 80, y), "a + b = c + d", fontname="symb", fontsize=SIZE)
         y += LEADING
         for x, t in body(1):
@@ -217,11 +205,10 @@ class DisplayUnderProse(unittest.TestCase):
             y += LEADING
         pdf = Path(tempfile.mkdtemp()) / "d.pdf"
         doc.save(pdf)
-        out, _ = extract(pdf, analyze(pdf)[0], {}, Path(tempfile.mkdtemp()))
+        out, _ = zoned.extract(pdf, analyze(pdf)[0], {}, Path(tempfile.mkdtemp()), boxes)
         kinds = [k for k, _ in blocks(out)]
         self.assertIn("eq", kinds)
         self.assertTrue(any("Then" in t and "For all" in t for _, t in blocks(out)), blocks(out))
-
 
 
 class EquationNumberInTheMargin(unittest.TestCase):
@@ -233,16 +220,16 @@ class EquationNumberInTheMargin(unittest.TestCase):
         from pathlib import Path
 
         from pdf2epub.analyze import analyze
-        from pdf2epub.extract import extract
         from tests.synthetic import FONT, LEADING, SIZE
 
-        doc = pymupdf.open()
+        doc, boxes = pymupdf.open(), {}
         for _ in range(2):
             page, y = doc.new_page(width=400, height=600), 60
             for x, t in body(2) + [(LEFT, "we write")]:
                 page.insert_text((x, y), t, fontname=FONT, fontsize=SIZE)
                 y += LEADING
             y += LEADING
+            boxes[page.number] = [Zone("formula", 0.9, LEFT - 2, y - 11, LEFT + 130, y + 10)]
             if apart:  # the number a line of its own in the PDF
                 page.insert_text((14, y), "(2.1)", fontname=FONT, fontsize=SIZE)
                 page.insert_text((LEFT, y), "p(a) = b", fontname="symb", fontsize=SIZE)
@@ -257,6 +244,7 @@ class EquationNumberInTheMargin(unittest.TestCase):
             if limit:  # a second equation right under it, an integral reaching up to the
                 # limit "y" under the first one's sum
                 y += 20
+                boxes[page.number].append(Zone("formula", 0.9, LEFT - 2, y - 10, LEFT + 130, y + 12))
                 page.insert_text((14, y), "(2.2)", fontname=FONT, fontsize=SIZE)
                 page.insert_text((LEFT, y), "p(a) =", fontname="symb", fontsize=SIZE)
                 page.insert_text((LEFT + 40, y + 6), "\u222b", fontname="symb", fontsize=26)
@@ -267,7 +255,7 @@ class EquationNumberInTheMargin(unittest.TestCase):
                 y += LEADING
         pdf = Path(tempfile.mkdtemp()) / "e.pdf"
         doc.save(pdf)
-        return extract(pdf, analyze(pdf)[0], {}, Path(tempfile.mkdtemp()))[0]
+        return zoned.extract(pdf, analyze(pdf)[0], {}, Path(tempfile.mkdtemp()), boxes)[0]
 
     def check(self, doc: dict, tags: tuple = ("(2.1)",)) -> None:
         eqs = [b for s in doc["sections"] for b in s["blocks"] if b.get("cls") == "eq" or b["t"] == "eq"]
@@ -309,12 +297,6 @@ class EquationNumberInTheMargin(unittest.TestCase):
         self.assertIn('<p class="eq numbered"><span class="eqno">(2.2)</span><img', html)
         self.assertIn('<p class="eq"><img', html)  # no number: centred as before
         self.assertIn("p.eq.numbered { display: flex; align-items: center; }", CSS)
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class StackedScripts(unittest.TestCase):
     """A superscript over a subscript, and the gap a slanted letter leaves before its script."""
 
@@ -351,3 +333,7 @@ class StruckRelations(unittest.TestCase):
     def test_slash_before_a_letter_is_left_alone(self):
         cs = [Char(c, 10 * k, 0, 10 * k + 5, 10, 10, "f", 0, 8) for k, c in enumerate("a\u0338b")]
         self.assertEqual("".join(c.c for c in _negations(cs)), "a\u0338b")
+
+
+if __name__ == "__main__":
+    unittest.main()

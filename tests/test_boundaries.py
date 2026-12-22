@@ -6,7 +6,7 @@ import unittest
 from pdf2epub import boundaries
 from pdf2epub.model import plain
 
-from synthetic import FILL, LEFT, body, blocks, convert, wrap
+from synthetic import FILL, LEFT, body, blocks, convert, wrap, zone
 
 
 def para(text: str, last: list, lines: int = 3, column: float = 350.0, cls: str = "") -> dict:
@@ -34,9 +34,9 @@ class ByMeasure(unittest.TestCase):
         self.assertEqual(boundaries.by_measure(a, para(BELOW, [4, 50, 60, 350, 70])), "join")
 
     def test_short_last_line_ends_the_paragraph(self):
-        # "Analyze <Object(s) of study> / for the purpose of <Purpose>": a template set line by line
-        a = para("Analyze the outcome of the course", [3, 80, 100, 220, 110], lines=1)
-        b = para("for the purpose of evaluation", [3, 80, 112, 200, 122], lines=1)
+        # "Compare <this> / with <that>": a template set line by line
+        a = para("Compare the marks of the course", [3, 80, 100, 220, 110], lines=1)
+        b = para("with the results of last year", [3, 80, 112, 200, 122], lines=1)
         self.assertEqual(boundaries.by_measure(a, b), "keep")
 
     def test_quotation_is_measured_against_its_own_edge(self):
@@ -102,7 +102,9 @@ class EndToEnd(unittest.TestCase):
         # book D p193: "• 1,000 runs ... are simulated." then an indented
         # paragraph whose next lines go back to the margin; it was glued into the item
         tail = wrap("The hypothesis is tested with the test and the results are presented in the figure. " + FILL)
-        doc = convert([body()[:40], body()[40:] + [(LEFT, "(a) 1,000 runs of each inspection are simulated.")] + tail])
+        n = len(body()[40:])
+        doc = convert([body()[:40], body()[40:] + [(LEFT, "(a) 1,000 runs of each inspection are simulated.")] + tail],
+                      zones={1: [zone("list_item", n, n), zone("text", n + 1, n + len(tail))]})
         found = blocks(doc)
         item = next(k for k, (cls, _) in enumerate(found) if cls == "item")
         self.assertEqual(found[item][1], "(a) 1,000 runs of each inspection are simulated.")
@@ -119,56 +121,35 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(any(text.startswith("example, a sentence") for _, text in blocks(apart)))
 
     def test_template_lines_in_small_type_stay_apart(self):
-        # book D p105: "Analyze <Object(s) of study> / for the purpose of <Purpose> / ...",
+        # book D p105: "Compare <this> / with <that> / ...",
         # one line each in smaller type, set in: the widest of them is not a full line
-        lines = ["Analyze the outcome of the course", "for the purpose of evaluation",
-                 "with respect to the background of the individuals", "from the point of view of the teachers",
-                 "in the context of the course."]
-        page = body()[:30] + [(80, line, 8) for line in lines] + body()[30:36]
-        found = [text for _, text in blocks(convert([body()[:40], page]))]
-        for line in lines:
-            self.assertIn(line, found)
+        lines = ["Compare the marks of the course", "with the results of last year",
+                 "taking into account the schools they came from", "as they were seen by the teachers",
+                 "in the course of the year."]
+        n = len(body(1))
+        page = body(1) + [(80, line, 8) for line in lines] + body(1)
+        doc = convert([body()[:40], page], zones={1: [zone("text", n, n + 4, 78, 300)]})
+        found = [plain(b["runs"]) for s in doc["sections"] for b in s["blocks"] if b.get("cls") == "quote"]
+        self.assertEqual(found, ["\n".join(lines)])
 
     def test_item_paragraph_after_a_short_line_is_set_apart(self):
         # book E p39: a question set as an item, its answer a paragraph of the item hanging
         # under it; it was glued to the question
-        answer = wrap("Not if the array is resident in the cache, which it is on most machines that matter "
+        answer = wrap("Not if the door is left open all day long, which it is in most of the houses that matter "
                       "for this kind of work and its many users.", indent=0, left=LEFT + 18)
-        doc = convert([body()[:40], body(1) + [(LEFT, "(a) So there is also an array lookup?")] + answer
-                       + body(1)])
+        n = len(body(1))
+        doc = convert([body()[:40], body(1) + [(LEFT, "(a) Is there also a second key?")] + answer
+                       + body(1)], zones={1: [zone("list_item", n, n + len(answer))]})
         found = blocks(doc)
-        self.assertIn(("item", "(a) So there is also an array lookup?"), found)
+        self.assertIn(("item", "(a) Is there also a second key?"), found)
         more = next(text for cls, text in found if cls == "item-more")
-        self.assertTrue(more.startswith("Not if the array is resident"))
+        self.assertTrue(more.startswith("Not if the door is left open"))
 
     def test_item_turnover_of_one_line_stays_in_the_item(self):
-        doc = convert([body()[:40], body(1) + [(LEFT, "(a) So there is also an array lookup?"),
-                                                   (LEFT + 18, "Not if it is cached.")] + body(1)])
-        self.assertIn(("item", "(a) So there is also an array lookup? Not if it is cached."), blocks(doc))
-
-
-class SharedEdge(unittest.TestCase):
-    """Right-edge x of each line of a set-in passage (numbers from the books)."""
-
-    def edge(self, ends, column=438.0, size=11.0):
-        from pdf2epub.extract import _shared_edge
-        return _shared_edge(ends, column, size)
-
-    def test_justified_lines_give_their_edge(self):
-        self.assertEqual(self.edge([360.1, 360.2, 360.0, 250.0], 385, 10), 360.2)  # a quotation, last line short
-
-    def test_two_lines_ending_alike_by_chance_are_no_edge(self):
-        # book C p55: a list of chapters, two of them ending 1.4 pt apart, others longer
-        self.assertIsNone(self.edge([378.4, 331.0, 329.6, 369.4]))
-
-    def test_ragged_template_well_short_of_the_column_has_no_edge(self):
-        self.assertIsNone(self.edge([233.0, 210.0, 285.0, 240.0, 205.0], 410, 10))
-
-    def test_two_line_passage_and_passage_nearly_filling_the_column(self):
-        self.assertEqual(self.edge([359.7, 123.1], 385, 10), 359.7)
-        # book E p153: "in which positions is ... has / been observed." under shorter lines
-        self.assertEqual(self.edge([165.5, 219.7, 359.7, 123.1], 385, 10), 359.7)
-
+        doc = convert([body()[:40], body(1) + [(LEFT, "(a) Is there also a second key?"),
+                                                   (LEFT + 18, "Not if it is open.")] + body(1)],
+                      zones={1: [zone("list_item", len(body(1)), len(body(1)) + 1)]})
+        self.assertIn(("item", "(a) Is there also a second key? Not if it is open."), blocks(doc))
 
 
 class FillerPages(unittest.TestCase):
@@ -179,7 +160,7 @@ class FillerPages(unittest.TestCase):
         import pymupdf
         from synthetic import make_pdf
         from pdf2epub.analyze import analyze
-        from pdf2epub.extract import extract
+        from pdf2epub.zoned import extract
         src = make_pdf([body()[:40], body()[:40], body()[:40], body()[:40], body()[:40]])
         doc = pymupdf.open(src)
         logo = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 20), False)
@@ -196,12 +177,13 @@ class FillerPages(unittest.TestCase):
         path = Path(tempfile.mkdtemp()) / "filler.pdf"
         doc.save(path)
         params, _ = analyze(path)
-        out, _ = extract(path, params, {}, Path(tempfile.mkdtemp()))
-        kept, _ = extract(path, params, {}, Path(tempfile.mkdtemp()), drop_filler=False)
+        out, _ = extract(path, params, {}, Path(tempfile.mkdtemp()), {})
+        kept, _ = extract(path, params, {}, Path(tempfile.mkdtemp()), {}, drop_filler=False)
         def figs(d):
             return sum(b["t"] == "fig" or b["t"] == "img" for s in d["sections"] for b in s["blocks"])
         self.assertEqual(figs(out), 0)
         self.assertGreater(figs(kept), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

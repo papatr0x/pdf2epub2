@@ -1,5 +1,8 @@
 # Refactor: unattended conversion with the local model
 
+> Historical: written for the line-by-line extractor, since removed. Pages are now split
+> into zones by a layout model (`layout.py`, `zoned.py`), which the converter needs.
+
 ## Goal
 One run of `pdf2epub book.pdf` gives a perfect EPUB, or one with minor errors only,
 with no review by Claude. The script measures geometry and takes every decision it

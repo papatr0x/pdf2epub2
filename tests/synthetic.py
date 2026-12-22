@@ -7,7 +7,8 @@ from pathlib import Path
 import pymupdf
 
 from pdf2epub.analyze import analyze
-from pdf2epub.extract import extract
+from pdf2epub import zoned
+from pdf2epub.layout import Zone
 from pdf2epub.model import plain
 
 FONT, SIZE, LEADING = "tiro", 10, 12
@@ -57,11 +58,18 @@ def make_pdf(pages: list[list[tuple]]) -> Path:
     return path
 
 
-def convert(pages: list[list[tuple]], overrides: dict | None = None, params_extra: dict | None = None) -> dict:
+def zone(kind: str, first: float, last: float, x0: float = LEFT - 2, x1: float = RIGHT + 2, score: float = 0.9) -> Zone:
+    """A box, as the layout model gives them, around lines `first`..`last` of a page of make_pdf."""
+    return Zone(kind, score, x0, 60 + LEADING * first - 9, x1, 60 + LEADING * last + 3)
+
+
+def convert(pages: list[list[tuple]], overrides: dict | None = None, params_extra: dict | None = None,
+            zones: dict[int, list[Zone]] | None = None) -> dict:
+    """`zones`: the boxes of each page; text in none of them is boxed by its lines."""
     pdf = make_pdf(pages)
     params, _ = analyze(pdf)
     params.update(params_extra or {})
-    doc, _ = extract(pdf, params, overrides or {}, Path(tempfile.mkdtemp()))
+    doc, _ = zoned.extract(pdf, params, overrides or {}, Path(tempfile.mkdtemp()), zones or {})
     return doc
 
 

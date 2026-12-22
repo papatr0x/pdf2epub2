@@ -2,13 +2,13 @@
 
 ## Language and tooling
 - Python >= 3.12, managed with `uv` (`uv add`, `uv run`). No global installs.
-- Only runtime dependency: `pymupdf`. Everything else from the standard library
-  (EPUB is written with `zipfile` + string templates).
+- Runtime dependencies: `pymupdf`, and `mlx-vlm` for the two local models (Apple Silicon
+  only). Everything else from the standard library (EPUB is written with `zipfile` +
+  string templates).
 - The EPUB never embeds fonts nor names a `font-family`: the reader's font is used.
   Styles are kept through size, weight, slant and small caps only.
-- Optional extra `local` (`uv sync --extra local`): `mlx-vlm`, for the local model (on by default; `--no-assist` skips it) on
-  Apple Silicon. Import it lazily, only inside `assist.py`; the converter and the
-  tests must run without it.
+- Import `mlx_vlm` lazily, only inside `layout.py` and `assist.py`: the tests give the
+  zones by hand and run without any model.
 - External validator: `tools/epubcheck-*/epubcheck.jar` (Java), not committed.
 
 ## Layout
@@ -17,9 +17,9 @@ src/pdf2epub/
   cli.py        # orchestrator `pdf2epub` + one entry point per stage
   analyze.py    # stage 1: measure the PDF -> params.json, analysis.md
   textline.py   # char-level row rebuilding (accents, ligatures, spaces)
-  extract.py    # stage 2: pages -> document.json, images/, review.json
+  zoned.py      # stage 2: each zone written by its kind -> document.json, images/, review.json
+  extract.py    # what stage 2 reads pages with: book context, tables, formulas, last passes
   layout.py     # the layout model: each page split into zones (text, formula, picture, table...), cached in layout.json
-  zoned.py      # stage 2, default engine: each zone written by its kind; --engine rows uses extract.py instead
   frontmatter.py # title/copyright/dedication pages: roles (analyze) and layouts (extract)
   vector.py     # line-art figure regions (clusters of drawings), shared by analyze/extract/validate
   review.py     # stage 3: ambiguous cases -> review.md; reads overrides.json
@@ -27,7 +27,7 @@ src/pdf2epub/
   epub.py       # stage 4: document.json -> EPUB 3 (reflowable)
   validate.py   # stage 5: epubcheck + content checks -> validation.md
   model.py      # run helpers and JSON I/O shared between stages
-  assist.py     # local model (--assist): review cases -> overrides.json, figure check -> assist.md
+  assist.py     # local model: review cases -> overrides.json, assist.md
   excerpts.py   # regression checks on the hard pages of each book (local/excerpts.json)
   compare.py    # whole books against a baseline (compare/base/), a short report
 out/<book>/     # working files; overrides.json holds model/hand decisions (the EPUB goes next to the PDF)
@@ -61,21 +61,16 @@ uv run pdf2epub "<file>.pdf" --reanalyze     # recompute params.json
 uv run pdf2epub "<file>.pdf" --from extract  # start at a given stage
 uv run pdf2epub-analyze|extract|review|build|validate "<file>.pdf"
 uv run pdf2epub "<file>.pdf" --no-assist     # without the local model (review cases use defaults)
-uv run pdf2epub "<file>.pdf" --engine rows   # the line-by-line extractor (also used when mlx-vlm is missing)
 uv run pdf2epub-assist "<file>.pdf"          # the same on an existing out/<book>/
 uv run python -m unittest discover tests     # unit tests (standard library only)
 ```
 Validation runs `tools/epubcheck-*/epubcheck.jar` automatically when present, and fails
 when less than 99% of the PDF's words and numbers reach the EPUB.
 
-## Local model (`--assist`)
-- The model never writes book text nor edits images: it picks between options the
-  script built (join/keep, which words are proper nouns) or asks for a figure's crop
-  to be widened on the edges it sees cut (`figure_crop`). Its answers go to
-  `overrides.json`, so a run is reproducible and hand entries always win.
-- A crop edge moves only where the strip gained holds ink, and stops at any text
-  outside the figure (body, captions, page furniture): a false alarm changes nothing
-  and is dropped from `overrides.json`.
+## Local model that decides (`--no-assist` skips it)
+- The model never writes book text: it picks between options the script built
+  (join/keep, which words are proper nouns). Its answers go to `overrides.json`, so a
+  run is reproducible and hand entries always win. It is loaded only when a case is open.
 - Prefer leaving a case pending over a wrong answer: a line-end hyphen is decided
   only when two independent questions agree.
 - Default model: `mlx-community/gemma-4-e4b-it-4bit` (`--model` to change it).

@@ -14,7 +14,6 @@ Nothing here decides what a row *is* from its position and size alone: the zone 
 from __future__ import annotations
 
 import re
-import tempfile
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -22,9 +21,10 @@ from pathlib import Path
 import pymupdf
 
 from pdf2epub import boundaries, frontmatter
-from pdf2epub.extract import (_cells, BULLET, EQ_TAG, _strip_bullet, SYMBOL_FONT, BIBLIO_TITLE, CAPTION_LABEL, EQ_NUMBER, INDEX_LOCATOR_END, INDEX_TITLE, MATH_FONT, SUSPENDED, URL_BREAK, Section, _apply_replacements,
-                              _demote_refs, _heading_case, book_context, filler_pages, page_labels,
-                              render_unrotated, unrotated_rect, vector_snippet)
+from pdf2epub.extract import (BIBLIO_TITLE, BULLET, CAPTION_LABEL, EQ_NUMBER, EQ_TAG, INDEX_LOCATOR_END, INDEX_TITLE,
+                              MATH_FONT, SUSPENDED, SYMBOL_FONT, TURNED_MIN_ROWS, URL_BREAK, PageReader, Section,
+                              _apply_replacements, _cells, _demote_refs, _heading_case, _strip_bullet, book_context,
+                              filler_pages, page_labels, render_unrotated, unrotated_rect, vector_snippet)
 from pdf2epub.layout import CONTAINERS, FURNITURE, Zone, tidy
 from pdf2epub.model import Run, add_run, copy_runs, plain
 from pdf2epub.textline import STACKED, Row, build_runs, document_rows
@@ -33,7 +33,6 @@ from pdf2epub.vector import page_art
 TEXT_KINDS = ("text", "list_item", "footnote", "caption", "document_index", "key_value_region", "form")
 HEAD_KINDS = ("section_header", "title")
 LOOSE_ACCENT = re.compile(r"[\u00af\u02c6\u02dc\u02d9\u00a8\u02c7]")  # an accent no letter took
-TURNED_MIN_ROWS = 15  # turned lines on a page that make a sideways table
 NOTE_GOES_ON = re.compile(r"\s*\(Footnote (\d+) continued\)\s*$", re.I)  # over the rest of a note cut by the page
 TABLE_GOES_ON = re.compile(r"\s*\(continued\)\s*$", re.I)  # under a table cut by the page: paper only
 LISTING_LINE = re.compile(r"\s*(\d{1,3}):\s+(?=\S)")  # how a line of an algorithm opens
@@ -178,7 +177,6 @@ class Zoned:
         self.note: dict | None = None
         self.box: str | None = None  # the frame the text being written stands in
         self.boxes: list[tuple[pymupdf.Rect, str]] = []
-        self.reader = None  # the line-by-line extractor, for its table reader
         self.nested: dict[int, tuple] = {}  # tables with a table or a formula inside a cell: where their parts are
         self.marked: dict[int, Row] = {}  # lines with a cross or a tick drawn before them
         self.hang_off = 0.0
@@ -207,7 +205,7 @@ class Zoned:
         book = self.p.get("book") or book_context(pages, self.doc)
         self.words = Words(book, self.p, self.overrides, self.stats, self.review)
         self.raw_math = set(book["math_fonts"])
-        self.book = book
+        self.reader = PageReader(self.doc, self.p, self.words, self.img_dir, self.stats)
         front = frontmatter.build_pages(self.doc, rows_by_page, self.p.get("front_matter", {}), self.p["body_size"],
                                         self.p["image_dpi"], self.img_dir)
         for pno, rows in pages.items():
@@ -343,10 +341,6 @@ class Zoned:
         zones = self._figure_parts(zones, rows, [z for z in zones if id(z) in numbered])
         zones = self._hang_lists(rows, zones, left)
         rows = self._split_rows(rows, zones)
-        mid = (left + right) / 2  # where each column of a two-column page starts (an index)
-        texts = [z for z in zones if z.kind in TEXT_KINDS]
-        self.col_edges = (mid, min((z.x0 for z in texts if z.x1 < mid + 8), default=left),
-                          min((z.x0 for z in texts if z.x0 > mid - 8), default=mid))
         self.marked = {}
         self._marks(page, rows, zones)
         members: dict[int, list[Row]] = {id(z): [] for z in zones}
@@ -541,13 +535,12 @@ class Zoned:
         turned = [r for r in body if not r.horizontal]
         if len(turned) < TURNED_MIN_ROWS or len(turned) < 0.9 * len(body):
             return False
-        reader = self._borrow(page, pno)
-        captions = [k for k, r in enumerate(turned) if reader._is_caption(r)]
-        found = reader._turned_blocks(pno, page, turned, captions, set())
-        if len(found) != 1 or found[0].table is None:
+        reader = self._reader(page, pno)
+        table = reader.turned_table(pno, page, turned)
+        if table is None:
             return False  # the layout model's boxes show it as a picture
         was_open = self.open
-        self._emit({**found[0].table, "origin": "text"})
+        self._emit({**table, "origin": "text"})
         self.open = was_open
         self.stats["tables_as_text"] += 1
         return True
@@ -1259,7 +1252,7 @@ class Zoned:
                 and rows[0].y0 - self.attrib_y1 < 0.4 * self.p["line_pitch"] \
                 and all(abs(r.x1 - self.quote_x1) < 3 for r in rows):
             for r in rows:  # the work, boxed apart from its author's name
-                self.words.append(said[-1]["runs"], r.runs, pno)
+                self._credit(said[-1]["runs"], r, pno)
                 self.attrib_y1 = r.y1
             return
         marked = bool(BULLET.match(rows[0].text) or ITEM_MARK.match(rows[0].text))
@@ -1303,15 +1296,19 @@ class Zoned:
                 if part:
                     block = {"t": "p", "cls": cls, "runs": []}
                     self.attrib_y1 = part[-1].y1
-                    lines = cls == "quote" and self._verse(part)
+                    lines = cls == "quote" and (self._verse(part) or self._line_by_line(part, left, right))
                     for k, r in enumerate(part):
                         if k and lines:
                             add_run(block["runs"], "\n", "")
                             line: list[Run] = []
                             self.words.append(line, r.runs, pno)  # (a note's mark on it is one)
                             block["runs"].extend(line)
+                        elif k and cls == "attrib":
+                            self._credit(block["runs"], r, pno)
                         else:
                             self.words.append(block["runs"], r.runs, pno)
+                    if lines:
+                        block["set_lines"] = True
                     self._emit(block)
             self.open = None
             self.fresh = False
@@ -1405,6 +1402,12 @@ class Zoned:
                 self._start(r, "item", pno)  # an entry whose author is given by a dash, set in less than hanging lines
                 self.open_full = r.x1 > right - 2 * indent
                 continue
+            if 0 < k < len(rows) - 1 and cls == "item" and not mark and ITEM_MARK.match(rows[0].text) \
+                    and r.x0 > zone_left + 3 and abs(rows[k + 1].x0 - r.x0) < 1 and r.text.lstrip()[:1].isupper() \
+                    and END_MARK.search(rows[k - 1].text.rstrip()) and self._fits(rows[k - 1], r, right):
+                self._start(r, "item-more", pno)  # a line set short, then more hanging lines: the item's next paragraph
+                self.open_full = r.x1 > right - 2 * indent
+                continue
             if cls == "item" and not mark and k > 0:
                 self.item_x = r.x0  # where the item's words hang
             elif cls == "item" and mark and len(rows) == 1:
@@ -1468,6 +1471,25 @@ class Zoned:
         edge = max(r.x1 for r in rows) + rows[0].size
         return len(rows) > 1 and all(r.text.lstrip()[:1].isupper() for r in rows) \
             and all(self._fits(a, b, edge) for a, b in zip(rows, rows[1:]))
+
+    def _line_by_line(self, rows: list[Row], left: float, right: float) -> bool:
+        """A template, one phrase to a line ("Compare this / with that / ..."): every line
+        had room for more in the column, and half of them even in the passage's own width."""
+        widest = max(r.x1 for r in rows)
+        pairs = list(zip(rows, rows[1:]))
+        return len(rows) > 2 and all(self._fits(a, b, right - max(0, rows[0].x0 - left)) for a, b in pairs) \
+            and 2 * sum(self._fits(a, b, widest) for a, b in pairs) >= len(pairs)
+
+    def _credit(self, runs: list[Run], r: Row, pno: int) -> None:
+        """The next line of an attribution: the work under its author's name is a line of its
+        own; one that runs on ("A Letter on the / Art of Walking") is joined."""
+        if boundaries.line_break(plain(runs), r.text):
+            self.words.append(runs, r.runs, pno)
+        else:
+            line: list[Run] = []
+            self.words.append(line, r.runs, pno)
+            add_run(runs, "\n", "")
+            runs.extend(line)
 
     def _follows(self, pno: int) -> bool:
         """Whether the page comes right after the one before it in the book (an excerpt skips pages)."""
@@ -1735,21 +1757,9 @@ class Zoned:
         self.open = None  # the text after a display is a block of its own, set flush left
         self.after_display = was_open is not None
 
-    def _borrow(self, page: pymupdf.Page, pno: int):
-        """The line-by-line extractor, set on this page: its table readers and its way
-        with math fonts whose text the PDF scrambles are used as they are."""
-        if self.reader is None:
-            from pdf2epub.extract import Extractor
-
-            self.reader = Extractor(self.pdf_path, self.p, self.overrides, Path(tempfile.mkdtemp()))  # it clears its folder
-            self.reader.img_dir = self.img_dir
-            self.reader.vocab = Counter(self.book["vocabulary"])  # what its run() would have set
-            self.reader.compound_parts = Counter(p for w in self.reader.vocab if "-" in w for p in w.split("-"))
-            self.reader.soft_breaks = self.book["soft_breaks"]
-            self.reader.math_images = 100000  # its pictures' names stay clear of this engine's
-            self.reader.stats = self.stats
-        self.reader.at, self.reader.raw_math = (page, pno), self.raw_math
-        self.reader.near = self.page_lines
+    def _reader(self, page: pymupdf.Page, pno: int) -> PageReader:
+        """The reader of tables and of math fonts whose text the PDF scrambles, set on this page."""
+        self.reader.at, self.reader.raw_math, self.reader.near = (page, pno), self.raw_math, self.page_lines
         return self.reader
 
     def _scrambled(self, page: pymupdf.Page, pno: int, rows: list[Row]) -> None:
@@ -1763,9 +1773,9 @@ class Zoned:
             before = r.runs
             if any(c.font in self.raw_math and not c.c.isspace() and (unread or not self._unmapped(c))
                    and (SYMBOL_FONT.search(c.font) or not (c.c.isascii() and c.c.isalnum())) for c in r.chars):
-                r.runs = self._borrow(page, pno)._math_runs(page, pno, r)
+                r.runs = self._reader(page, pno).math_runs(page, pno, r)
             elif unread:  # in a word too: a letter of a name the PDF gives no character for
-                r.runs = self._borrow(page, pno)._glyph_runs(page, pno, r)
+                r.runs = self._reader(page, pno).glyph_runs(page, pno, r)
             if mark and r.runs is not before:
                 r.runs = mark + r.runs
 
@@ -1828,7 +1838,7 @@ class Zoned:
     def _as_text(self, page: pymupdf.Page, pno: int, z: Zone, mine: list[Row], cap_rows: list[Row], width: float,
                  page_rows: list[Row] = ()) -> bool:
         """A table or a listing written as text, when its lines say all of it: a ruled
-        table set in columns (the line-by-line extractor's table reader does that part),
+        table set in columns (PageReader does that part),
         or a few plain lines of figures. False: it stays a drawing of itself."""
         if not mine or page.rotation or any(pymupdf.Rect(i["bbox"]).intersects(z.rect) for i in page.get_image_info()):
             return False
@@ -1857,13 +1867,13 @@ class Zoned:
             return False  # a listing has lines, not columns
         if self._stacked_table(page, pno, z, lines, cap_rows):
             return True
-        self._borrow(page, pno)
+        self._reader(page, pno)
         caption: list[Run] = []
         for r in sorted(cap_rows, key=lambda r: (r.y0, r.x0)):
             self.words.append(caption, r.runs, pno)
         table, rest = None, []
         try:  # a table ruled between its rows and set in columns
-            found = self.reader._tables(page, lines, width)
+            found = self.reader.tables(page, lines, width)
             taken = {id(r) for d in found for r in d.rows}
             rest = [r for r in lines if id(r) not in taken]
             if len(found) == 1 and len(taken) >= 0.8 * len(lines) and not any(r.y0 > found[0].y0 for r in rest):
@@ -1874,7 +1884,7 @@ class Zoned:
         if table is None:
             rest = []
             try:  # a table drawn as a grid of lines: the lines give its cells
-                table = self.reader._grid_table(page, z.rect + (-2, -2, 2, 2), page_rows, set())
+                table = self.reader.grid_table(page, z.rect + (-2, -2, 2, 2), page_rows, set())
             except Exception:  # noqa: BLE001
                 self.stats["tables_unread"] += 1
         if table is None:
@@ -1975,7 +1985,7 @@ class Zoned:
         hangs = n == 2 and any(col(h.chars[0]) == 1 and h.x0 > first[1] + 4 for h in hosts)
         if not hangs and all(len(g) == 1 for g in group.values()):
             return False  # nothing here that the usual reader of tables does not read
-        reader = self._borrow(page, pno)
+        reader = self._reader(page, pno)
 
         def cell(h: Row, k: int) -> list[Run]:
             own = _trimmed([c for c in h.chars if col(c) == k])
@@ -1984,7 +1994,7 @@ class Zoned:
             math = lambda c: c.font in self.raw_math or over(c)  # noqa: E731
             if not pieces:
                 return build_runs(own) if not any(c.font in self.raw_math for c in own) \
-                    else reader._math_runs(page, pno, Row(own, h.dir)) if own else []
+                    else reader.math_runs(page, pno, Row(own, h.dir)) if own else []
             runs: list[Run] = []
             marks = sorted([c for c in own if ink(c)] + pieces, key=lambda c: c.x0)
             stretch: list[list] = []
@@ -2012,7 +2022,7 @@ class Zoned:
                     self.stats["math_images"] += 1
                     continue
                 part = [c for c in own if x0 - 0.1 <= (c.x0 + c.x1) / 2 <= x1 + 0.1]
-                for x in (reader._math_runs(page, pno, Row(part, h.dir)) if kind else build_runs(part)):
+                for x in (reader.math_runs(page, pno, Row(part, h.dir)) if kind else build_runs(part)):
                     runs.append(x) if x["s"] == "math" else add_run(runs, x["t"], x["s"])
             return runs
 

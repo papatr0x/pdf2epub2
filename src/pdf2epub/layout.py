@@ -78,17 +78,14 @@ def tidy(raw: list[Zone], min_score: float = MIN_SCORE) -> list[Zone]:
     return sorted(kept, key=lambda z: (z.y0, z.x0))
 
 
-def available() -> bool:
-    import importlib.util
-
-    return importlib.util.find_spec("mlx_vlm") is not None
-
-
 class Detector:
     def __init__(self, name: str = MODEL):
+        try:
+            import mlx_vlm.models.rt_detr_v2  # noqa: F401  (registers the image processor)
+        except ImportError:
+            raise SystemExit("error: the layout model needs mlx-vlm: run `uv sync` (Apple Silicon only)") from None
         from huggingface_hub import snapshot_download
         from transformers import AutoProcessor
-        import mlx_vlm.models.rt_detr_v2  # noqa: F401  (registers the image processor)
         from mlx_vlm.models.rt_detr_v2 import rt_detr_v2
         from mlx_vlm.models.rt_detr_v2.generate import RTDetrV2Predictor
         from mlx_vlm.utils import load_model

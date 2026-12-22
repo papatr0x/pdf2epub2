@@ -82,7 +82,7 @@ class KeptLineBreaks(unittest.TestCase):
     def test_line_ending_in_a_little_word_is_inside_a_sentence(self):
         # book B's epigraph attribution broken inside the title of the work
         html = ("<p class=\"attrib\"><em>A. N. Author</em>, 1801, ‘Essai sur "
-                "l’art des<br/>machines et la physique’, translated by B. Reader</p>")
+                "l’art des<br/>jardins et la promenade’, translated by B. Reader</p>")
         self.assertEqual(len(line_breaks([html])[0]), 1)
 
     def test_paragraphs_joined_by_a_break_are_between_sentences(self):

@@ -61,16 +61,4 @@ def render(cases: list[dict], overrides: dict) -> str:
             "|---|---|---|",
         ]
         lines += [f"| `{c['key']}` | {c['section']} | {c['default']} |" for c in headings]
-    decided = {k.lower() for k in overrides.get("hyphenation", {})}
-    info = sorted((c for c in cases if c["type"] == "hyphen_info" and c["key"] not in decided), key=lambda c: c["key"])
-    if info:
-        lines += [
-            "",
-            "## Spot check: auto-joined words not attested elsewhere in the book (not pending)",
-            "",
-            "Joined because the second part is a suffix or neither part is a word of the book.",
-            "Add `\"key\": \"keep\"` to `overrides.json` for real compounds.",
-            "",
-            ", ".join(f"`{c['key']}`→{c['joined']}" for c in info),
-        ]
     return "\n".join(lines) + "\n"

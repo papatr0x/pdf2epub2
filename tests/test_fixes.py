@@ -8,30 +8,19 @@ from pathlib import Path
 from collections import Counter
 
 from pdf2epub.epub import index_entry_html, index_terms, link_locators
-from pdf2epub.extract import Extractor, _insert_run
+from pdf2epub.extract import PageReader
 from pdf2epub.model import plain
+from pdf2epub.zoned import Words
 
 
-def join_parts(first: str, second: str, compounds: dict) -> str:
-    """As join, with the book's hyphenated compounds: their parts count as compound openers."""
-    ex = Extractor.__new__(Extractor)
-    ex.stats, ex.review = Counter(), {}
-    ex.vocab = Counter(compounds)
-    ex.compound_parts = Counter(p for w in compounds for p in w.split("-"))
-    ex.hyphen_overrides, ex.suffixes, ex.soft_breaks = {}, set(), False
-    runs = [{"t": first, "s": ""}]
-    ex._append_line_raw(runs, [{"t": second, "s": ""}])
-    return plain(runs)
+def words(vocab: dict | None = None, soft: bool = False) -> Words:
+    return Words({"vocabulary": vocab or {}, "soft_breaks": soft}, {}, {}, Counter(), {})
 
 
 def join(first: str, second: str, vocab: dict | None = None, soft: bool = False) -> str:
     """Text of two consecutive lines joined the way paragraphs are built."""
-    ex = Extractor.__new__(Extractor)
-    ex.stats, ex.review = Counter(), {}
-    ex.vocab, ex.compound_parts = Counter(vocab or {}), Counter()
-    ex.hyphen_overrides, ex.suffixes, ex.soft_breaks = {}, set(), soft
     runs = [{"t": first, "s": ""}]
-    ex._append_line_raw(runs, [{"t": second, "s": ""}])
+    words(vocab, soft).append(runs, [{"t": second, "s": ""}])
     return plain(runs)
 
 
@@ -64,13 +53,13 @@ class LineJoining(unittest.TestCase):
         # book D: "meta-|analysts", "nondefect-|prone" were joined into non-words;
         # neither spelling is in the book, but a part is a word of its own
         self.assertEqual(join("the meta-", "analysts agree", {"analysts": 3}), "the meta-analysts agree")
-        ex_parts = join_parts("the meta-", "analysts agree", {"meta-analysis": 4})
+        ex_parts = join("the meta-", "analysts agree", {"meta-analysis": 4})
         self.assertEqual(ex_parts, "the meta-analysts agree")  # "meta" opens other compounds
         self.assertEqual(join("state-of-the-", "art methods", {"art": 1, "the": 50}),
                          "state-of-the-art methods")
         self.assertEqual(join("the ter-", "ritories", {}), "the territories")  # no part known: one word split
         # book D: "ad-|ministrative" in a table cell; "ad" is a word, "ministrative" is not
-        self.assertEqual(join_parts("or ad-", "ministrative tasks", {"ad": 2, "post-ad": 1}), "or administrative tasks")
+        self.assertEqual(join("or ad-", "ministrative tasks", {"ad": 2, "post-ad": 1}), "or administrative tasks")
 
     def test_suspended_hyphen_keeps_its_space(self):
         # book D p220: "both over-|and underestimates" came out "overand"
@@ -80,11 +69,8 @@ class LineJoining(unittest.TestCase):
         self.assertEqual(join("the post- ", "1945 order"), "the post-1945 order")
 
     def test_spaces_after_a_hyphen_in_their_own_run(self):
-        ex = Extractor.__new__(Extractor)
-        ex.stats, ex.review, ex.hyphen_overrides, ex.suffixes, ex.soft_breaks = Counter(), {}, {}, set(), False
-        ex.vocab, ex.compound_parts = Counter({"cross-cultural": 2}), Counter()
         runs = [{"t": "Handbook of cross-", "s": "i"}, {"t": " ", "s": ""}]
-        ex._append_line_raw(runs, [{"t": "cultural psychology", "s": "i"}])
+        words({"cross-cultural": 2}).append(runs, [{"t": "cultural psychology", "s": "i"}])
         self.assertEqual(plain(runs), "Handbook of cross-cultural psychology")
 
     def test_url_broken_across_lines(self):
@@ -136,35 +122,6 @@ class IndexLinks(unittest.TestCase):
         self.assertIn("page-ix", link_locators("elegance of solutions ix", self.pages))
 
 
-class PageMarkers(unittest.TestCase):
-    def test_marker_splits_a_run_at_the_offset(self):
-        runs = [{"t": "abc ", "s": ""}, {"t": "def", "s": "i"}]
-        _insert_run(runs, 5, {"t": "", "s": "pb", "n": "7"})
-        self.assertEqual([r["t"] for r in runs], ["abc ", "d", "", "ef"])
-        self.assertEqual(plain(runs), "abc def")
-
-
-class HangingLines(unittest.TestCase):
-    def row(self, text, x0, x1):
-        from types import SimpleNamespace
-        return SimpleNamespace(text=text, x0=x0, x1=x1)
-
-    def test_turnover_line_of_an_indented_entry(self):
-        from pdf2epub.extract import hangs_under
-        r = self.row("Development, Learning, and Education", 102, 294)
-        self.assertTrue(hangs_under(84, 415, "d", r, 66, 441, 18))
-
-    def test_next_word_would_have_fit(self):
-        from pdf2epub.extract import hangs_under
-        r = self.row("and more", 102, 160)
-        self.assertFalse(hangs_under(84, 300, "d", r, 66, 441, 18))
-
-    def test_formula_pieces_are_not_joined(self):
-        from pdf2epub.extract import hangs_under
-        r = self.row("1 + 1 11 = 1 + 6 + 4", 102, 300)
-        self.assertFalse(hangs_under(84, 430, "1", r, 66, 441, 18))
-
-
 class BulletLists(unittest.TestCase):
     def test_bullet_mark_is_removed(self):
         from pdf2epub.extract import _strip_bullet
@@ -209,47 +166,6 @@ def char_row(text: str, x0: float, width: float = 5.0):
     return row
 
 
-class RunInTerms(unittest.TestCase):
-    """book E: "Motivation.  Reviews the topic..." with turnover
-    lines indented like a new paragraph; each line became its own paragraph."""
-
-    def spaced(self, term: str, text: str):
-        """A row: the term, a wide space, then the text."""
-        from pdf2epub.textline import Char, Row, build_runs
-        chars = [Char(c, 54 + k * 5, 0, 54 + (k + 1) * 5, 10, 10, "Times-Roman", 0, 10) for k, c in enumerate(term)]
-        x = chars[-1].x1 + 12
-        chars += [Char(c, x + k * 5, 0, x + (k + 1) * 5, 10, 10, "Times-Roman", 0, 10) for k, c in enumerate(text)]
-        row = Row(chars, (1.0, 0.0))
-        row.runs = build_runs(chars)
-        return row
-
-    def test_term_before_a_wide_space(self):
-        from pdf2epub.extract import runin_term
-        self.assertEqual(runin_term(self.spaced("Motivation.", "Reviews the topic or problem")), "Motivation.")
-        self.assertEqual(runin_term(self.spaced("Knowledgeable?", "Linux is the successor")), "Knowledgeable?")
-        self.assertEqual(runin_term(self.spaced("Risk aware? (And not a risk-taker.)", "A parallel test period is not necessary due to")),
-                         "Risk aware? (And not a risk-taker.)")
-
-    def test_term_in_another_style_needs_no_stop(self):
-        """book E p180: "Record   something...", "Inform   someone...": the term is set in
-        bold italic with no full stop; the lines ran together into one paragraph."""
-        from pdf2epub.extract import runin_term
-        from pdf2epub.textline import Char, Row, build_runs
-        term, text = "Record", "something (an event? a decision?), perhaps just for yourself"
-        chars = [Char(c, 54 + k * 5, 0, 54 + (k + 1) * 5, 10, 10, "Times-BoldItalic", 6, 10) for k, c in enumerate(term)]
-        x = chars[-1].x1 + 12
-        chars += [Char(c, x + k * 5, 0, x + (k + 1) * 5, 10, 10, "Times-Roman", 4, 10) for k, c in enumerate(text)]
-        row = Row(chars, (1.0, 0.0))
-        row.runs = build_runs(chars)
-        self.assertEqual(runin_term(row), "Record")
-        self.assertEqual(runin_term(self.spaced("Record", text)), "")  # same style, no stop: not a term
-
-    def test_no_term_in_running_text(self):
-        from pdf2epub.extract import runin_term
-        self.assertEqual(runin_term(char_row("Motivation. Reviews the topic or problem", 54)), "")
-        self.assertEqual(runin_term(self.spaced("and so", "on with the text")), "")  # no period, lowercase
-
-
 class FontAliases(unittest.TestCase):
     def test_scrambled_prefixes_only(self):
         """book E names one font anew in every chapter
@@ -267,23 +183,6 @@ class FontAliases(unittest.TestCase):
         page.insert_text((72, 72), "Some text", fontname="helv")
         name = page_rows(page)[0].font
         self.assertEqual(page_rows(page, {name: "Body"})[0].font, "Body")
-
-
-class Descriptions(unittest.TestCase):
-    def test_term_whose_text_the_next_line_hangs_under(self):
-        from pdf2epub.extract import hang_term
-        lead = char_row("Ordinal The ordinal scale ranks the entities", 54)
-        self.assertEqual(hang_term(lead, char_row("therefore more powerful", 54 + 8 * 5), 12), "Ordinal")
-
-    def test_formula_lines_are_not_a_description(self):
-        from pdf2epub.extract import hang_term
-        lead = char_row("Y = (A1 - A1) + (A1 - A2) + more terms here", 54)
-        self.assertEqual(hang_term(lead, char_row("+ (A1 - An)", 54 + 4 * 5), 12), "")
-
-    def test_split_runs_at_the_term(self):
-        from pdf2epub.extract import split_runs
-        head, tail = split_runs([{"t": "Result 1: DBR ", "s": ""}, {"t": "not", "s": "i"}], 9)
-        self.assertEqual((plain(head), plain(tail)), ("Result 1:", " DBR not"))
 
 
 class NoteRefs(unittest.TestCase):
@@ -435,9 +334,9 @@ class Tables(unittest.TestCase):
         page.insert_text((155, 66), "Object-oriented ", fontsize=9)
         page.insert_text((155, 79), "actions", fontsize=9)
         rows = page_rows(page)
-        fake = types.SimpleNamespace(stats={}, _strip_runs=Extractor._strip_runs)
+        fake = types.SimpleNamespace(stats={}, _strip_runs=PageReader._strip_runs)
         consumed: set[int] = set()
-        table = Extractor._grid_table(fake, page, pymupdf.Rect(20, 20, 280, 90), rows, consumed)
+        table = PageReader.grid_table(fake, page, pymupdf.Rect(20, 20, 280, 90), rows, consumed)
         self.assertIsNotNone(table)
         self.assertTrue(table["rows"][0].get("head"))
         self.assertEqual([plain(c) for c in table["rows"][1]["cells"]],

@@ -16,14 +16,9 @@ from pdf2epub import epub, textline, zoned
 from pdf2epub.analyze import analyze
 from pdf2epub.layout import Zone, tidy
 from pdf2epub.model import plain
-from tests.synthetic import FILL, FONT, LEADING, LEFT, RIGHT, SIZE, wrap
+from tests.synthetic import FILL, FONT, LEADING, LEFT, RIGHT, SIZE, wrap, zone
 
 TOP = 60
-
-
-def zone(kind: str, first: int, last: int, x0: float = LEFT - 2, x1: float = RIGHT + 2, score: float = 0.9) -> Zone:
-    """A box around lines `first`..`last` of a page (lines are one leading apart)."""
-    return Zone(kind, score, x0, TOP + LEADING * first - 9, x1, TOP + LEADING * last + 3)
 
 
 def convert(pages: list[list[tuple[float, int, str]]], zones: dict[int, list[Zone]],

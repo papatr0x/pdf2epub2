@@ -8,12 +8,13 @@ import unittest
 import pymupdf
 
 from pdf2epub import boundaries
-from pdf2epub.extract import Extractor
+from pdf2epub import zoned
+from pdf2epub.extract import PageReader
 from pdf2epub.frontmatter import _groups
 from pdf2epub.model import plain
 from pdf2epub.textline import page_rows
 
-from synthetic import FILL as FILL_TEXT, FONT, LEFT, body, convert
+from synthetic import FILL as FILL_TEXT, FONT, LEFT, body, convert, zone
 
 
 def rows_of(lines: list[tuple[float, float, str]], size: float = 8, width: float = 400):
@@ -29,11 +30,11 @@ class LineBreakKind(unittest.TestCase):
     def test_kinds(self):
         self.assertEqual(boundaries.line_break("may be reproduced,", "stored in a system"), "sentence")
         self.assertEqual(boundaries.line_break("Department of Computing", "and Information Systems"), "sentence")
-        self.assertEqual(boundaries.line_break("‘Essai sur l’art des", "machines et la physique’"),
+        self.assertEqual(boundaries.line_break("‘Lettre sur l’art des", "jardins et la promenade’"),
                          "sentence")
         self.assertEqual(boundaries.line_break(
             "All rights are reserved by the Publisher, whatever the material.", "The use of names"), "paragraph")
-        self.assertIsNone(boundaries.line_break("Carl Sagan", "The Demon-Haunted World"))
+        self.assertIsNone(boundaries.line_break("Anne Author", "The Lantern-Lit Road"))
         self.assertIsNone(boundaries.line_break("Australia", "Printed on acid-free paper"))
         self.assertIsNone(boundaries.line_break("Prerequisites:", "none"))
 
@@ -93,15 +94,15 @@ class TableCell(unittest.TestCase):
             page.insert_text((155, 53 + 12 * k), line, fontsize=9)
         text = " ".join(lines)
         rows = page_rows(page)
-        fake = types.SimpleNamespace(stats={}, _strip_runs=Extractor._strip_runs)
-        table = Extractor._grid_table(fake, page, pymupdf.Rect(20, 20, edge, 100), rows, set())
+        fake = types.SimpleNamespace(stats={}, _strip_runs=PageReader._strip_runs)
+        table = PageReader.grid_table(fake, page, pymupdf.Rect(20, 20, edge, 100), rows, set())
         self.assertEqual(plain(table["rows"][1]["cells"][1]),
                          text)
 
 
 class Attribution(unittest.TestCase):
     def test_attribution_breaking_inside_a_title_is_joined(self):
-        # book B's epigraph: "..., 1729, ‘Essai sur l’art des / machines et la physique’"
+        # book B's epigraph: "..., 1729, ‘Lettre sur l’art des / jardins et la promenade’"
         words, quote, cur = ("The quotation runs in smaller type, set in from both margins, and says what "
                              "it says " * 4).split(), [], ""
         for w in words:  # justified-left at 8 pt between 80 and 320
@@ -111,48 +112,23 @@ class Attribution(unittest.TestCase):
             else:
                 cur = (cur + " " + w).strip()
         quote.append((80, cur, 8))
-        attrib = ["Author, 1801, Essai sur art des", "machines et la physique"]
+        attrib = ["Author, 1801, Lettre sur art des", "jardins et la promenade"]
         right = max(x + pymupdf.get_text_length(t, FONT, 8) for x, t, _ in quote)
         lines = [(right - pymupdf.get_text_length(t, FONT, 8), t, 8) for t in attrib]
         page = body()[:12] + [(LEFT, None)] + quote + lines + [(LEFT, None)] + body()[:12]
         doc = convert([body()[:40], page])
         found = [plain(b["runs"]) for s in doc["sections"] for b in s["blocks"] if b.get("cls") == "attrib"]
-        self.assertEqual(found, ["Author, 1801, Essai sur art des machines et la physique"])
+        self.assertEqual(found, ["Author, 1801, Lettre sur art des jardins et la promenade"])
 
     def test_name_over_a_title_keeps_its_break(self):
         quote = [(80, "A short quotation set in smaller type, in from both margins,", 8),
                  (80, "and says what it says in two lines of the column.", 8)]
         right = max(x + pymupdf.get_text_length(t, FONT, 8) for x, t, _ in quote)
-        lines = [(right - pymupdf.get_text_length(t, FONT, 8), t, 8) for t in ["Carl Sagan", "The Demon-Haunted World"]]
+        lines = [(right - pymupdf.get_text_length(t, FONT, 8), t, 8) for t in ["Anne Author", "The Lantern-Lit Road"]]
         page = body()[:12] + [(LEFT, None)] + quote + lines + [(LEFT, None)] + body()[:12]
-        doc = convert([body()[:40], page])
+        doc = convert([body()[:40], page], zones={1: [zone("text", 13, 14, 78, 322), zone("text", 15, 16, 200, 322)]})
         found = [plain(b["runs"]) for s in doc["sections"] for b in s["blocks"] if b.get("cls") == "attrib"]
-        self.assertEqual(found, ["Carl Sagan\nThe Demon-Haunted World"])
-
-
-if __name__ == "__main__":
-    unittest.main()
-
-
-class FigureCrop(unittest.TestCase):
-    """A drawing that runs into an edge of its crop was cut there (book D
-    Fig. 6.1: the lines up to "Experiment objective" were cut, the label left in the text)."""
-
-    def pix(self, draw):
-        doc = pymupdf.open()
-        page = doc.new_page(width=100, height=100)
-        draw(page)
-        return page.get_pixmap(clip=pymupdf.Rect(20, 20, 80, 80))
-
-    def test_line_running_out_of_the_crop(self):
-        from pdf2epub.extract import ink_edges
-        self.assertEqual(ink_edges(self.pix(lambda p: p.draw_line((50, 50), (50, 5)))), ["top"])
-
-    def test_drawing_inside(self):
-        from pdf2epub.extract import ink_edges
-        self.assertEqual(ink_edges(self.pix(lambda p: p.draw_rect(pymupdf.Rect(30, 30, 70, 70)))), [])
-
-
+        self.assertEqual(found, ["Anne Author\nThe Lantern-Lit Road"])
 class MarginNote(unittest.TestCase):
     def test_note_in_the_margin_leaves_the_paragraph_whole(self):
         # book F p42: a keyword in small type in the outer margin, level with
@@ -162,7 +138,6 @@ class MarginNote(unittest.TestCase):
         from pathlib import Path
 
         from pdf2epub.analyze import analyze
-        from pdf2epub.extract import extract
         from synthetic import FILL, LEADING, SIZE, blocks, wrap
 
         text = ("The walker keeps a list of the towns she has seen, and some of them will take the form of "
@@ -178,7 +153,7 @@ class MarginNote(unittest.TestCase):
                 y += LEADING
         pdf = Path(tempfile.mkdtemp()) / "m.pdf"
         doc.save(pdf)
-        out, _ = extract(pdf, analyze(pdf)[0], {}, Path(tempfile.mkdtemp()))
+        out, _ = zoned.extract(pdf, analyze(pdf)[0], {}, Path(tempfile.mkdtemp()), {})
         texts = [t for _, t in blocks(out)]
         para = [t for t in texts if "The walker keeps" in t]
         self.assertEqual(len(para), 2)  # once per page, each whole
@@ -218,8 +193,13 @@ class HangingLinesUnderEachOther(unittest.TestCase):
         lines = [(x if k == 0 else LEFT + 22, t) for k, (x, t) in enumerate(lines)]
         while pymupdf.get_text_length(lines[-1][1] + " and", FONT, SIZE) < RIGHT - LEFT - 22:
             lines[-1] = (lines[-1][0], lines[-1][1] + " and")  # the line above fills the measure
-        out = blocks(convert([body(2) + [(LEFT, None)] + lines + [(LEFT + 22, "x[k] and its spread S[k]."),
-                                                                  (LEFT, None)] + body(1)]))
+        n = len(body(2)) + 1
+        out = blocks(convert([body(2) + [(LEFT, None)] + lines + [(LEFT + 22, "x[k] and its spread S[k]."), (LEFT, None)]
+                              + body(1)], zones={0: [zone("list_item", n, n + len(lines))]}))
         para = [t for _, t in out if t.startswith("- Update.")]
         self.assertEqual(len(para), 1, [(k, t[:50], t[-40:]) for k, t in out])
         self.assertTrue(para[0].endswith("its spread S[k]."), para)
+
+
+if __name__ == "__main__":
+    unittest.main()

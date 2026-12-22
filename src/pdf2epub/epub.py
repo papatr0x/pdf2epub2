@@ -606,7 +606,7 @@ def _opf(meta: dict, book_id: str, modified: str, spine: list[tuple[str, str]],
     cover_meta = '<meta name="cover" content="cover-img"/>' if cover else ""
     first_text = next((href for sid, href in spine if sid not in ("cover", "title") and not sid.startswith("fm")),
                       "nav.xhtml")
-    guide = [f'<reference type="toc" title="Contents" href="nav.xhtml"/>',
+    guide = ['<reference type="toc" title="Contents" href="nav.xhtml"/>',
              f'<reference type="text" title="Start" href="{first_text}"/>']
     if cover:
         guide.insert(0, '<reference type="cover" title="Cover" href="text/cover.xhtml"/>')
