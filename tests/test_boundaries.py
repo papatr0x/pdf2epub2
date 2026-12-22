@@ -19,6 +19,15 @@ ABOVE = "the gamut from simplicity to sophistication, robustness"
 BELOW = "to flexibility, all in the context of the individual user."
 
 
+class Suspicious(unittest.TestCase):
+    def test_bulleted_item_opening_in_lower_case_is_no_broken_paragraph(self):
+        # book C: a sentence leading into a bulleted list was reported as a broken paragraph
+        lead = {"t": "p", "runs": [{"t": "The kinds of thing we count are", "s": ""}]}
+        item = {"t": "p", "cls": "item", "bullet": True, "runs": [{"t": "small ones found in a garden", "s": ""}]}
+        self.assertFalse(boundaries.suspicious(lead, item))
+        self.assertTrue(boundaries.suspicious(lead, {"t": "p", "runs": item["runs"]}))
+
+
 class ByMeasure(unittest.TestCase):
     def test_full_last_line_runs_on(self):
         a = para(ABOVE, [3, 50, 100, 349.5, 110])

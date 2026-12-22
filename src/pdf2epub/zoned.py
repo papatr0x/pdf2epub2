@@ -14,13 +14,14 @@ Nothing here decides what a row *is* from its position and size alone: the zone 
 from __future__ import annotations
 
 import re
+import tempfile
 from collections import Counter
 from pathlib import Path
 
 import pymupdf
 
 from pdf2epub import boundaries, frontmatter
-from pdf2epub.extract import (SYMBOL_FONT, BIBLIO_TITLE, CAPTION_LABEL, EQ_NUMBER, INDEX_LOCATOR_END, INDEX_TITLE, MATH_FONT, SUSPENDED, URL_BREAK, Section, _apply_replacements,
+from pdf2epub.extract import (BULLET, EQ_TAG, _strip_bullet, SYMBOL_FONT, BIBLIO_TITLE, CAPTION_LABEL, EQ_NUMBER, INDEX_LOCATOR_END, INDEX_TITLE, MATH_FONT, SUSPENDED, URL_BREAK, Section, _apply_replacements,
                               _demote_refs, _heading_case, book_context, filler_pages, page_labels,
                               render_unrotated, unrotated_rect, vector_snippet)
 from pdf2epub.layout import CONTAINERS, FURNITURE, Zone, tidy
@@ -30,6 +31,9 @@ from pdf2epub.vector import page_art
 
 TEXT_KINDS = ("text", "list_item", "footnote", "caption", "document_index", "key_value_region", "form")
 HEAD_KINDS = ("section_header", "title")
+LOOSE_ACCENT = re.compile(r"[\u00af\u02c6\u02dc\u02d9\u00a8\u02c7]")  # an accent no letter took
+LISTING_LINE = re.compile(r"\s*(\d{1,3}):\s+(?=\S)")  # how a line of an algorithm opens
+ITEM_MARK = re.compile(r"\s*([•◦▪–—*-]|\(?[a-zA-Z0-9]{1,3}[.)])\s")  # how a list item opens
 END_MARK = re.compile(r"[.!?:;…][\"'”’)\]]*$")
 MARGIN_NUMBER = re.compile(r"\s*(\(\d+(?:\.\d+)*[a-z]?\))\s*")
 
@@ -134,6 +138,16 @@ class Zoned:
         self.pb: str | None = None  # a page number not yet marked
         self.label = ""  # a chapter number waiting for its title
         self.note: dict | None = None
+        self.box: str | None = None  # the frame the text being written stands in
+        self.boxes: list[tuple[pymupdf.Rect, str]] = []
+        self.reader = None  # the line-by-line extractor, for its table reader
+        self.fresh = False
+        self.quote_x0 = self.quote_x1 = 0.0  # where the quotation a chapter opens with starts and ends
+        self.quote_full = False  # the quotation's last line ran to its right edge: it may go on over the page
+        self.item_x = 0.0  # where the words of the list item being written hang
+        self.ix_open: tuple[dict | None, float] = (None, 0.0)
+        self.ix_turnover: float | None = None  # how far in an index entry's second line starts
+        self._bars: dict[int, list[pymupdf.Rect]] = {}  # the thin rules of the page being read
         self.index_rows: list[Row] = []  # the lines of the index page being read
         self.after_display = False  # the last block was a display equation inside a paragraph
         self.labels = page_labels(self.doc, params)
@@ -149,6 +163,7 @@ class Zoned:
         book = self.p.get("book") or book_context(pages, self.doc)
         self.words = Words(book, self.p, self.overrides, self.stats, self.review)
         self.raw_math = set(book["math_fonts"])
+        self.book = book
         front = frontmatter.build_pages(self.doc, rows_by_page, self.p.get("front_matter", {}), self.p["body_size"],
                                         self.p["image_dpi"], self.img_dir)
         for pno, rows in pages.items():
@@ -165,13 +180,15 @@ class Zoned:
     def _cover(self, pno: int) -> dict:
         page = self.doc[pno]
         pix = render_unrotated(page, unrotated_rect(page), self.p["image_dpi"] / 72, 0)
-        pix.save(self.img_dir / "cover.png")
-        return {"src": "images/cover.png", "w": pix.width, "h": pix.height}
+        pix.save(self.img_dir / "cover.jpg", jpg_quality=88)  # a cover is a picture: as PNG it weighs several times more
+        return {"src": "images/cover.jpg", "w": pix.width, "h": pix.height}
 
     def _emit(self, block: dict) -> None:
         if self.pb and block["t"] != "pb":
             label, self.pb = self.pb, None
             self.sections[-1].blocks.append({"t": "pb", "n": label})
+        if self.box and block["t"] in ("p", "eq"):
+            block["box"] = self.box
         self.sections[-1].blocks.append(block)
 
     # ------------------------------------------------------------------ one page
@@ -184,11 +201,25 @@ class Zoned:
                 self._emit({"t": "pb", "n": self.pb})
             self.pb = label
             inline_pb = label
+        self.fresh = True  # nothing of this page is written yet
+        self.boxes: list[tuple[pymupdf.Rect, str]] = []  # frames around running text, with the name of each
         if pno in self.filler:
             self.stats["filler_pages"] += 1
             return
-        rows = [r for r in rows if r.horizontal and r.text.strip() and not any(x.match(r.text.strip()) for x in self.boiler)]
+        rows = [r for r in rows if r.horizontal and r.text.strip() and not any(x.match(r.text.strip()) for x in self.boiler)
+                and not frontmatter.BLANK.match(r.text.strip())]  # "This page intentionally left blank"
         zones = tidy(self.zones.get(pno, []))
+        # the chapter's number, set large beside its title, may stand level with the title's
+        # second line: it is read first, so that it names this chapter and not the next one
+        big = self.p.get("chapter_number_min_size", 1e9)
+        for n in [r for r in rows if r.size >= big and r.text.strip().isdigit()]:
+            if any(r.size >= self.p.get("heading_min_size", 1e9) and not r.text.strip().isdigit() for r in rows):
+                self.label = n.text.strip()
+                rows = [r for r in rows if r is not n]
+                for z in zones:  # the model may box the numeral as a picture
+                    if z.kind == "picture" and z.rect.contains(pymupdf.Point((n.x0 + n.x1) / 2, (n.y0 + n.y1) / 2)) \
+                            and z.y1 - z.y0 < 2.5 * (n.y1 - n.y0):
+                        z.kind = "inside_picture"
         left, right = self._column(pno, rows, zones)
         numbers, rows = self._margin(rows, left, right, zones)
         art, frames = page_art(page, rows, self.p.get("vector_min_segments", 3))
@@ -203,7 +234,7 @@ class Zoned:
                         and (z.kind == "caption" or top.size < self.p["body_size"] - 0.4):
                     z.kind = "caption"
                     numbered.add(id(z))
-        zones = self._listings(zones, frames, [z for z in zones if id(z) in numbered])
+        zones = self._listings(zones, frames, [z for z in zones if id(z) in numbered], rows, pno)
         self._whole_images(page, zones, rows)
 
         rows = self._split_rows(rows, zones)
@@ -249,6 +280,12 @@ class Zoned:
                     and all(r.size <= note_size + 0.3 for r in mine) and note_size < self.p["body_size"] - 0.5 \
                     and re.match(r"\s*\d+\s", mine[0].text) and mine[0].chars[0].size <= marker + 0.2:
                 z.kind = "footnote"
+        for z in zones:  # a caption is set smaller than the text, or opens as captions do: a
+            mine = members[id(z)]  # problem's statement under a drawing is text
+            if z.kind == "caption" and id(z) not in numbered and mine \
+                    and min(r.size for r in mine) >= self.p["body_size"] - 0.4:
+                z.kind = "text"
+                self.stats["captions_in_body_type"] += 1
         captions = [z for z in zones if z.kind == "caption"]
         used: set[int] = set()
         for z in zones:  # a label the model called a caption, touching a picture: part of it
@@ -259,22 +296,52 @@ class Zoned:
                 if id(c) not in numbered and id(c) not in used and gap < 6 and min(c.x1, z.x1) - max(c.x0, z.x0) > 0:
                     used.add(id(c))
                     z.x0, z.y0, z.x1, z.y1 = min(z.x0, c.x0), min(z.y0, c.y0), max(z.x1, c.x1), max(z.y1, c.y1)
+        pitch, small = self.p["line_pitch"], self.p["body_size"] - 2
+        for t in zones:  # a word or two in small type beside a picture: its label, drawn with it
+            mine = members[id(t)]
+            if t.kind != "text" or id(t) in used or not mine or len(mine) > 2 or max(r.size for r in mine) > small \
+                    or sum(len(r.text.strip()) for r in mine) > 30:
+                continue
+            for z in zones:
+                if z.kind == "picture" and z.y0 - pitch < (t.y0 + t.y1) / 2 < z.y1 + pitch \
+                        and max(z.x0 - t.x1, t.x0 - z.x1) < 6 * self.p["body_size"]:
+                    used.add(id(t))
+                    z.x0, z.y0, z.x1, z.y1 = min(z.x0, t.x0), min(z.y0, t.y0), max(z.x1, t.x1), max(z.y1, t.y1)
+                    self.stats["picture_labels"] += 1
+                    break
+        cap_of: dict[int, Zone] = {}  # each picture's caption, found before any zone is written:
+        for z in self._ordered(zones, left, right):  # one set over its table is not text of its own
+            if z.kind in ("picture", "table", "code") and id(z) not in used:
+                cap = self._caption_for(z, [c for c in captions if id(c) in numbered], used, zones) \
+                    or self._caption_for(z, captions, used)
+                if cap is not None:
+                    used.add(id(cap))
+                    cap_of[id(z)] = cap
         for z in self._ordered(zones, left, right):
             zr = sorted(members[id(z)], key=lambda r: (r.y0, r.x0))
             if z.kind in FURNITURE or id(z) in used:
                 continue
+            box = next((name for fr, name in self.boxes if z.rect in fr), None)
+            if box and self.box and self.fresh and box != self.box:
+                # the frame the last page ended in goes on at the top of this one: one box, one paragraph
+                self.boxes = [(fr, self.box if name == box else name) for fr, name in self.boxes]
+                box = self.box
+            if box != self.box:  # a frame opens or closes: so does the paragraph
+                self.box, self.open = box, None
             styled = zr and z.kind in ("text", "list_item") and len(zr) <= 2 and all(
                 (r.font, round(r.size, 1)) in self.head_levels for r in zr)
             if (z.kind in HEAD_KINDS or styled) and zr:
                 self._heading(z, zr, pno)
             elif z.kind == "formula" and zr:
                 self._formula(page, pno, z, zr, rows, numbers)
+            elif z.kind in ("table", "code") and zr and INDEX_TITLE.match(self.sections[-1].title.strip()):
+                self._text(z, zr, pno, left, right, inline_pb)  # an index page the model took for a table
+                inline_pb = None
             elif z.kind in ("picture", "table", "code"):
-                cap = self._caption_for(z, [c for c in captions if id(c) in numbered], used, zones) \
-                    or self._caption_for(z, captions, used)
-                if cap is not None:
-                    used.add(id(cap))
-                self._picture(page, pno, z, zr, members[id(cap)] if cap is not None else [], frames)
+                cap = cap_of.get(id(z))
+                cap_rows = members[id(cap)] if cap is not None else []
+                if z.kind == "picture" or not self._as_text(page, pno, z, zr, cap_rows, right - left, rows):
+                    self._picture(page, pno, z, zr, cap_rows, frames)
             elif z.kind == "footnote" and zr:
                 self._footnote(zr, pno)
             elif zr:
@@ -315,15 +382,29 @@ class Zoned:
                     cols[k].append(r if len(chars) == len(r.chars) else Row(chars, r.dir, r.letterspaced, build_runs(chars)))
         for col in cols:
             edge = min((r.x0 for r in col), default=0)
-            entry: dict | None = None
+            entry, start = self.ix_open  # the entry the column or the page before ended in may go on
+            steps: list[float] = []  # how far in the column's lines start: 0, a sub-entry's, a turnover's
+            for off in sorted(r.x0 - edge for r in col):
+                if not steps or off - steps[-1] > 1.5:
+                    steps.append(off)
+            if len(steps) >= 3:  # once seen, the book's way holds for its other index pages
+                self.ix_turnover = steps[2] - 0.75
+            turnover = self.ix_turnover
             for r in sorted(col, key=lambda r: (r.y0, r.x0)):
-                if entry is not None and not INDEX_LOCATOR_END.search(plain(entry["runs"])) and r.x0 - edge >= 4:
-                    self.words.append(entry["runs"], r.runs, pno)  # the entry's own second line
+                off = r.x0 - edge
+                said = plain(entry["runs"]).rstrip() if entry is not None else ""
+                if entry is not None and off > start + 0.25 * r.size and (
+                        said.endswith((",", ";"))  # its page numbers are not all said yet
+                        or ((turnover is None or off >= turnover) and not INDEX_LOCATOR_END.search(said))):
+                    self.words.append(entry["runs"], r.runs, pno)  # the entry's own second line, set further in
                     continue
-                entry = {"t": "ix", "level": 0 if r.x0 - edge < 4 else 2, "runs": []}
+                start = off
+                deep = off >= (turnover if turnover is not None else r.size)
+                entry = {"t": "ix", "level": 0 if off <= 0.25 * r.size else 2 if deep else 1, "runs": []}
                 self.words.append(entry["runs"], r.runs, pno)
                 self._emit(entry)
                 self.stats["index_entries"] += 1
+            self.ix_open = (entry, start)
         self.open = None
 
     def _column(self, pno: int, rows: list[Row], zones: list[Zone]) -> tuple[float, float]:
@@ -371,7 +452,8 @@ class Zoned:
         head = next((x for x in r.runs if x["t"].strip()), None)
         return bool(head and "b" in head["s"] and CAPTION_LABEL.match(head["t"].strip()))
 
-    def _listings(self, zones: list[Zone], frames: list[pymupdf.Rect], captions: list[Zone] = ()) -> list[Zone]:
+    def _listings(self, zones: list[Zone], frames: list[pymupdf.Rect], captions: list[Zone] = (),
+                  rows: list[Row] = (), pno: int = 0) -> list[Zone]:
         """A drawn frame is one zone when its lines are formulas (an algorithm set line by
         line: cut by lines its rows would lose their numbers and their alignment), or when
         a numbered caption names it ("Table 3.1") and the model boxed nothing there."""
@@ -384,6 +466,12 @@ class Zoned:
             named = not held and inside and any(
                 min(c.x1, fr.x1) - max(c.x0, fr.x0) > 0 and (0 <= c.y0 - fr.y1 < reach or 0 <= fr.y0 - c.y1 < reach)
                 for c in captions)
+            prose = [z for z in inside if z.kind in ("text", "list_item") and sum(
+                1 for r in rows if z.y0 - 2 <= (r.y0 + r.y1) / 2 <= z.y1 + 2 and r.x1 > z.x0 and r.x0 < z.x1) >= 2]
+            if not named and not held and prose and len(math) <= 0.5 * len(inside):
+                # a statement set in a frame, its formulas displayed: text in a box, not a listing
+                self.boxes.append((fr + (-3, -3, 3, 3), f"{pno}-{len(self.boxes)}"))
+                continue
             if named or (not held and len(math) >= 2 and len(math) >= 0.5 * len(inside)):
                 out = [z for z in out if z not in inside]
                 out.append(Zone("code", 1.0, fr.x0, fr.y0, fr.x1, fr.y1))
@@ -603,6 +691,87 @@ class Zoned:
         if INDEX_TITLE.match(title):  # index entries: read by lines at the end of the page
             self.index_rows += rows
             return
+        body = self.p["body_size"]
+        said = [x for x in self.sections[-1].blocks if x["t"] != "pb"]
+        more = kind == "text" and bool(said) and said[-1].get("cls") in ("item", "item-more") \
+            and self.item_x > left + 0.5 * indent and all(r.x0 >= self.item_x - 1 for r in rows)
+        signs = not more and bool(said) and said[-1].get("cls") == "quote" and (rows[0].x0 > self.quote_x0 + 4 * indent or (
+            rows[0].x0 > self.quote_x0 + 2 * indent and all(abs(r.x1 - self.quote_x1) < 2 for r in rows)))
+        opening = all(r.size < body - 0.6 for r in rows) and rows[0].x0 > left + indent \
+            and all(x["t"] == "h1" or x.get("cls") in ("quote", "attrib") for x in said)
+        inset = len(rows) > 1 and not self.box and all(r.x0 > left + 0.8 * indent for r in rows) \
+            and max(r.x1 for r in rows) < right - 0.8 * indent  # set in from both margins, whatever its type
+        follows = bool(said) and said[-1].get("cls") == "quote" and not self.box and not signs \
+            and abs(rows[0].x0 - self.quote_x0) < 2 and max(r.x1 for r in rows) <= max(self.quote_x1 + 2, right - 0.8 * indent)
+        if kind == "text" and said and not more and (signs or opening or inset or follows):
+            # words quoted: those a chapter opens with, set small, or a passage set in from both
+            # margins; and under them, far to the right, whose words they are
+            if signs:
+                whose = rows  # boxed apart from the quotation it signs
+            else:
+                whose = [r for r in rows[1:] if r.x0 > rows[0].x0 + 4 * indent]
+                self.quote_x0, self.quote_x1 = rows[0].x0, max(r.x1 for r in rows)
+            for cls, part in (("quote", [r for r in rows if r not in whose]), ("attrib", whose)):
+                full, self.quote_full = self.quote_full, bool(part) and cls == "quote" \
+                    and part[-1].x1 > max(r.x1 for r in part) - 2 * indent and len(part) > 1
+                if part and cls == "quote" and self.fresh and said[-1].get("cls") == "quote" \
+                        and (full or part[0].text.lstrip()[:1].islower()
+                             or not END_MARK.search(plain(said[-1]["runs"]).rstrip())):
+                    if inline_pb and self.pb == inline_pb:  # the page turned inside the passage quoted
+                        said[-1]["runs"].append({"t": "", "s": "pb", "n": inline_pb})
+                        self.pb = None
+                    for r in part:
+                        self.words.append(said[-1]["runs"], r.runs, pno)
+                    self.fresh = False
+                    continue
+                if part:
+                    block = {"t": "p", "cls": cls, "runs": []}
+                    for r in part:
+                        self.words.append(block["runs"], r.runs, pno)
+                    self._emit(block)
+            self.open = None
+            self.fresh = False
+            self.stats["epigraphs"] += 1
+            return
+        if kind == "text" and all(abs(r.x1 - right) < 2 and r.x0 > left + 0.4 * (right - left) for r in rows) \
+                and not END_MARK.search(rows[-1].text.rstrip()) \
+                and not any(MATH_FONT.search(c.font or "") for r in rows for c in r.chars):
+            runs: list[Run] = []  # lines set flush right under a preface: who signs it, and where
+            for r in rows:
+                if runs:
+                    add_run(runs, "\n", "")
+                runs.extend(copy_runs(r.runs))
+            self._emit({"t": "p", "cls": "signature", "runs": runs})
+            self.open = None
+            return
+        if kind == "text" and len(rows) >= 2 and not more and not self.box and abs(rows[0].size - body) < 0.6 \
+                and all(r.x1 < right - 2 * indent and r.text.strip()[:1].isupper() and r.text.rstrip()[-1:].isalnum()
+                        for r in rows) and all(abs(r.x0 - rows[0].x0) < 2 for r in rows) \
+                and not BIBLIO_TITLE.match(title):
+            # lines set one under another, none filling the measure: who signs, and from where
+            runs: list[Run] = []
+            if said and said[-1].get("_soft") == pno:
+                name = self.sections[-1].blocks.pop()
+                runs = [{"t": x["t"], "s": x["s"] or "b"} for x in name["runs"]]
+                self.stats["headings"] -= 1
+            for r in rows:
+                if runs:
+                    add_run(runs, "\n", "")
+                runs.extend(copy_runs(r.runs))
+            self._emit({"t": "p", "cls": "noindent", "runs": runs})
+            self.open = None
+            self.fresh = False
+            self.stats["address_lines"] += 1
+            return
+        if kind == "text" and len(rows) == 1 and not more and not self.box and rows[0].x0 > left + 3 * indent \
+                and abs((rows[0].x0 - left) - (right - rows[0].x1)) < 3 and not END_MARK.search(rows[0].text.rstrip()) \
+                and abs(rows[0].size - body) < 0.6:
+            block = {"t": "p", "cls": "eq", "runs": []}  # a line set in the middle of the measure (a dedication's names)
+            self.words.append(block["runs"], rows[0].runs, pno)
+            self._emit(block)
+            self.open = None
+            self.fresh = False
+            return
         if kind == "caption":
             kind = "text"
             cls = "small"
@@ -616,6 +785,8 @@ class Zoned:
                 return
         elif kind == "list_item":
             cls = "item"
+        elif more:
+            cls = "item-more"  # another paragraph of the item above, set in as far as its words
         elif abs(rows[0].size - self.p["body_size"]) > 0.6 and rows[0].size < self.p["body_size"]:
             cls = "small"
         else:
@@ -624,15 +795,38 @@ class Zoned:
         zone_left = min((r.x0 for r in rows if r.size >= 0.85 * size), default=rows[0].x0)
         for k, r in enumerate(rows):
             indented = r.x0 > max(zone_left, left) + 0.5 * indent if k else r.x0 > left + 0.5 * indent
+            if k == 0 and len(rows) > 1 and r.x0 <= min(x.x0 for x in rows[1:]) + 1:
+                indented = False  # a block set in as a whole (a problem's statement): no first-line indent
+            if k == 0 and self.box:
+                indented = False  # text in a frame stands in from the margin as a whole
             script = r.size < 0.85 * size  # a row of sub- or superscripts set off its line
             if script:
                 self.stats["script_rows_in_text"] += 1
             starts = (k > 0 and cls == "" and not script and rows[k - 1].size >= 0.85 * size
                       and r.x0 > zone_left + 0.5 * indent)  # a first-line indent
+            mark = cls == "item" and r.x0 <= zone_left + 1 and bool(BULLET.match(r.text) or ITEM_MARK.match(r.text))
+            if k > 0 and mark and (BULLET.match(r.text) or any(x.x0 > zone_left + 3 for x in rows)):
+                self._start(r, "item", pno)  # the model boxed two items as one
+                self.open_full = r.x1 > right - 2 * indent
+                continue
+            if cls == "item" and not mark and k > 0:
+                self.item_x = r.x0  # where the item's words hang
+            elif cls == "item" and mark and len(rows) == 1:
+                gap = next((b.x0 for a, b in zip(r.chars, r.chars[1:]) if a.c.isspace() and not b.c.isspace()), r.x0 + indent)
+                self.item_x = gap
             if k == 0:
                 goes_on = (self.open is not None and cls == "" and self.open.get("cls", "") in ("", "noindent")
                            and not indented and r.x0 < left + 2 * indent
                            and (self.open_full or not END_MARK.search(plain(self.open["runs"]).rstrip())))
+                if cls == "" and self.open is not None and self.open.get("cls") == "item" and self.fresh and not indented \
+                        and r.text.lstrip()[:1].islower() and not END_MARK.search(plain(self.open["runs"]).rstrip()):
+                    goes_on = True  # the item's sentence ends over the page, where the model saw plain text
+                if cls == "item-more" and self.open is not None and self.open.get("cls") in ("item", "item-more") \
+                        and self.fresh and not END_MARK.search(plain(self.open["runs"]).rstrip()):
+                    goes_on = True  # the item's paragraph the page break cut
+                if cls == "item" and self.open is not None and self.open.get("cls") == "item" and self.fresh \
+                        and not ITEM_MARK.match(r.text) and not BULLET.match(r.text) and not END_MARK.search(plain(self.open["runs"]).rstrip()):
+                    goes_on = True  # a list item the page break cut
                 if goes_on:
                     if inline_pb and self.pb == inline_pb:  # the page turns inside the paragraph
                         self.open["runs"].append({"t": "", "s": "pb", "n": inline_pb})
@@ -647,7 +841,8 @@ class Zoned:
             else:
                 self._line(self.open["runs"], r, pno)
             self.open_full = r.x1 > right - 2 * indent
-        if cls:  # a caption or an item ends where its zone ends
+            self.fresh = False
+        if cls and cls not in ("item", "item-more"):  # a caption ends where its zone ends; an item may go on over the page
             self.open = None
 
     def _after_heading(self) -> bool:
@@ -711,8 +906,11 @@ class Zoned:
             self.words.append(runs, x.runs, pno)
         self.open = None
         self.stats["headings"] += 1
-        if not big:
-            self._emit({"t": f"h{level or 3}", "runs": runs})
+        if level is not None or not big:  # a section head the book's analysis knows, however large its type
+            block = {"t": f"h{level or 3}", "runs": runs}
+            if level is None and r.size < self.p["body_size"] + 0.6:
+                block["_soft"] = pno  # in body type: a name over the lines that sign a foreword reads as one too
+            self._emit(block)
             return
         sec = self.sections[-1]
         content = [b for b in sec.blocks if b["t"] != "pb"]
@@ -749,6 +947,20 @@ class Zoned:
                 self._emit({"t": "p", "cls": "small", "runs": copy_runs(r.runs)})
 
     # ------------------------------------------------------------------ zones kept whole
+    def _sayable(self, page: pymupdf.Page, pno: int, r: Row) -> bool:
+        """An equation that text can say: one line, every glyph a character, nothing
+        stacked over a bar (a fraction) and no script rows of its own."""
+        if any(self._unmapped(c) or (c.font or "").upper().startswith("MTEX") or (
+                c.font in self.raw_math and (SYMBOL_FONT.search(c.font) or not (c.c.isascii() and c.c.isalnum()))
+                and not c.c.isspace()) for c in r.chars):
+            return False
+        if pno not in self._bars:
+            self._bars = {pno: [pymupdf.Rect(d["rect"]) for d in page.get_drawings()
+                                if d["rect"].height < 1.5 and d["rect"].width > 2]}
+        pitch = self.p["line_pitch"]
+        box = pymupdf.Rect(r.x0, r.y0 - 0.4 * pitch, r.x1, r.y1 + 0.4 * pitch)
+        return not any(b.intersects(box) and b.x0 >= r.x0 - 2 and b.x1 <= r.x1 + 2 for b in self._bars[pno])
+
     def _mathy(self, r: Row) -> bool:
         return any(c.c == "\ufffd" or MATH_FONT.search(c.font) or c.font in self.raw_math for c in r.chars)
 
@@ -774,8 +986,47 @@ class Zoned:
         tag = number[1] if number else None
         text = " ".join(r.text.strip() for r in mine)
         was_open = self.open
-        if len(mine) == 1 and not self._mathy(mine[0]) and "\ufffd" not in text:
+        last = next((b for b in reversed(self.sections[-1].blocks) if b["t"] != "pb"), None)
+        if last is not None and last.get("cls") == "quote" and len(mine) == 1 and abs(mine[0].x1 - self.quote_x1) < 3 \
+                and mine[0].x0 > self.quote_x0 + 2 * self.p["para_indent"] and not self._mathy(mine[0]):
+            block = {"t": "p", "cls": "attrib", "runs": []}  # whose words the quotation is, not a formula
+            self.words.append(block["runs"], mine[0].runs, pno)
+            self._emit(block)
+            self.open = None
+            return
+        lines = sorted(mine, key=lambda r: r.y0)
+        if len(lines) > 1 and all(
+                self._sayable(page, pno, r) and r.size >= 0.85 * self.p["body_size"] for r in lines) \
+                and all(b.y0 >= a.y1 - 2 for a, b in zip(lines, lines[1:])):
+            for k, r in enumerate(lines):  # a derivation line under line, each one text can say
+                runs = copy_runs(r.runs)
+                own = EQ_TAG.search(plain(runs))
+                if own:  # "(3)" at the line's end is its number
+                    cut = len(plain(runs)) - own.start()
+                    while runs and cut:
+                        n = min(cut, len(runs[-1]["t"]))
+                        runs[-1]["t"], cut = runs[-1]["t"][:len(runs[-1]["t"]) - n], cut - n
+                        if not runs[-1]["t"]:
+                            runs.pop()
+                block = {"t": "p", "cls": "eq", "runs": runs, "origin": "text"}
+                if own or (tag and number and r.y0 - 3 <= number[0] <= r.y1 + 3) or (tag and k == len(lines) - 1 and not any(
+                        x.y0 - 3 <= number[0] <= x.y1 + 3 for x in lines)):
+                    block["tag"] = own.group().strip() if own else tag
+                self._emit(block)
+                self.stats["equations_as_text"] += 1
+            self.open = None
+            self.after_display = was_open is not None
+            return
+        if len(mine) == 1 and self._sayable(page, pno, mine[0]):
             block = {"t": "p", "cls": "eq", "runs": copy_runs(mine[0].runs), "origin": "text"}
+            runs = block["runs"]
+            m = EQ_TAG.search(runs[-1]["t"]) if runs else None
+            if m and len(plain(runs)) > len(m.group(0)) + 2:  # "(3)" at the end of its line: the equation's number
+                tag = tag or m.group(0).strip()
+                runs[-1]["t"] = runs[-1]["t"][:m.start()].rstrip()
+                if not runs[-1]["t"]:
+                    runs.pop()
+            self.stats["equations_as_text"] += 1
         else:
             region = z.rect
             for r in mine:
@@ -810,6 +1061,110 @@ class Zoned:
         self.open = None  # the text after a display is a block of its own, set flush left
         self.after_display = was_open is not None
 
+    def _as_text(self, page: pymupdf.Page, pno: int, z: Zone, mine: list[Row], cap_rows: list[Row], width: float,
+                 page_rows: list[Row] = ()) -> bool:
+        """A table or a listing written as text, when its lines say all of it: a ruled
+        table set in columns (the line-by-line extractor's table reader does that part),
+        or a few plain lines of figures. False: it stays a drawing of itself."""
+        if not mine or page.rotation or any(pymupdf.Rect(i["bbox"]).intersects(z.rect) for i in page.get_image_info()):
+            return False
+        lines = sorted(mine, key=lambda r: (r.y0, r.x0))
+        body = self.p["body_size"]
+        if not cap_rows and len(lines) <= 4 and all(
+                self._sayable(page, pno, r) and r.size >= 0.85 * body and not any(x["s"] in ("sup", "sub") for x in r.runs)
+                and not re.search(r"[^\W\d_]|=", r.text) for r in lines) \
+                and all(b.y0 >= a.y1 - 2 for a, b in zip(lines, lines[1:])):
+            was_open = self.open
+            for r in lines:  # figures listed over a line or two: "1, 2, 4, 8, ..."
+                self._emit({"t": "p", "cls": "eq", "runs": copy_runs(r.runs), "origin": "text"})
+                self.stats["equations_as_text"] += 1
+            self.open = None
+            self.after_display = was_open is not None
+            return True
+        if self._listing(page, pno, z, lines, cap_rows):
+            return True
+        if z.kind != "table":
+            return False  # a listing has lines, not columns
+        if self.reader is None:
+            from pdf2epub.extract import Extractor
+
+            self.reader = Extractor(self.pdf_path, self.p, self.overrides, Path(tempfile.mkdtemp()))  # it clears its folder
+            self.reader.vocab = Counter(self.book["vocabulary"])  # what its run() would have set
+            self.reader.compound_parts = Counter(p for w in self.reader.vocab if "-" in w for p in w.split("-"))
+            self.reader.soft_breaks = self.book["soft_breaks"]
+        self.reader.at, self.reader.raw_math = (page, pno), self.raw_math
+        caption: list[Run] = []
+        for r in sorted(cap_rows, key=lambda r: (r.y0, r.x0)):
+            self.words.append(caption, r.runs, pno)
+        table, rest = None, []
+        try:  # a table ruled between its rows and set in columns
+            found = self.reader._tables(page, lines, width)
+            taken = {id(r) for d in found for r in d.rows}
+            rest = [r for r in lines if id(r) not in taken]
+            if len(found) == 1 and len(taken) >= 0.8 * len(lines) and not any(r.y0 > found[0].y0 for r in rest):
+                table = found[0].block  # one table holding the zone's lines: nothing is lost
+                caption = list(table.get("caption") or []) + caption
+        except Exception:  # noqa: BLE001  (a table it cannot read stays a drawing)
+            self.stats["tables_unread"] += 1
+        if table is None:
+            rest = []
+            try:  # a table drawn as a grid of lines: the lines give its cells
+                table = self.reader._grid_table(page, z.rect + (-2, -2, 2, 2), page_rows, set())
+            except Exception:  # noqa: BLE001
+                self.stats["tables_unread"] += 1
+        if table is None:
+            return False
+        for r in rest:  # a line over the table that is none of its rows
+            self._text(Zone("text", z.score, z.x0, z.y0, z.x1, z.y1), [r], pno, z.x0, z.x1, None)
+        was_open = self.open
+        table["caption"], table["origin"] = caption, "text"
+        self._emit(table)
+        self.open = was_open  # a table floats: the paragraph around it goes on
+        self.stats["tables_as_text"] += 1
+        return True
+
+    def _listing(self, page: pymupdf.Page, pno: int, z: Zone, lines: list[Row], cap_rows: list[Row]) -> bool:
+        """An algorithm set as numbered lines ("1:  Algorithm ...", "2:      for all x do"),
+        written as those lines, each as far in as the page sets it. Only when text can say
+        every line: one with a tall sign, a fraction or a matrix keeps the listing a drawing."""
+        body = self.p["body_size"]
+        out: list[dict] = []
+        for r in lines:
+            if r.size < 0.85 * body or not self._sayable(page, pno, r) or LOOSE_ACCENT.search(r.text):
+                return False  # (a bar or a hat set apart from its letter: the line would lose it)
+            m = LISTING_LINE.match(r.text)
+            if m and int(m.group(1)) == len(out) + 1:
+                runs, cut = copy_runs(r.runs), len(m.group(0))
+                while runs and cut:  # the line's number comes off its words
+                    n = min(cut, len(runs[0]["t"]))
+                    runs[0]["t"], cut = runs[0]["t"][n:], cut - n
+                    if not runs[0]["t"]:
+                        runs.pop(0)
+                colon = next(k for k, c in enumerate(r.chars) if c.c == ":")
+                first = next((c for c in r.chars[colon + 1:] if not c.c.isspace()), None)
+                if first is None or not runs:
+                    return False
+                out.append({"n": f"{m.group(1)}:", "x": first.x0, "runs": runs, "_y": r.y1})
+            elif out and not m and r.y0 - out[-1]["_y"] < 0.8 * self.p["line_pitch"]:
+                self.words.append(out[-1]["runs"], r.runs, pno)  # the line runs on
+                out[-1]["_y"] = r.y1
+            else:
+                return False
+        if len(out) < 2:
+            return False
+        edge = min(line["x"] for line in out)
+        for line in out:
+            line["indent"] = round((line.pop("x") - edge) / body, 1)
+            del line["_y"]
+        caption: list[Run] = []
+        for r in sorted(cap_rows, key=lambda r: (r.y0, r.x0)):
+            self.words.append(caption, r.runs, pno)
+        was_open = self.open
+        self._emit({"t": "fig", "caption": caption, "origin": "text", "kind": "listing", "images": [], "lines": out})
+        self.open = was_open  # it floats, as a figure does
+        self.stats["listings_as_text"] += 1
+        return True
+
     def _caption_for(self, z: Zone, captions: list[Zone], used: set[int], zones: list[Zone] = ()) -> Zone | None:
         """The caption nearest the zone, above or below it. With `zones`, a caption farther
         than a few lines still counts while no running text lies between the two (only
@@ -817,10 +1172,10 @@ class Zoned:
         pitch = self.p["line_pitch"]
         best, gap = None, 1e9
         for c in captions:
-            if id(c) in used or min(c.x1, z.x1) - max(c.x0, z.x0) <= 0:
-                continue
             below = c.y0 >= z.y1 - 2
             d = c.y0 - z.y1 if below else z.y0 - c.y1
+            if id(c) in used or (min(c.x1, z.x1) - max(c.x0, z.x0) <= 0 and not (zones and below and d < 1.5 * pitch)):
+                continue  # (a numbered caption right under a narrow picture may start at the margin)
             lo, hi = (z.y1, c.y0) if below else (c.y1, z.y0)
             clear = bool(zones) and d < 12 * pitch and not any(
                 k.kind in ("text", "list_item", "picture", "table", "code", "formula") and k is not z
@@ -866,7 +1221,7 @@ class Zoned:
         was_open = self.open
         image = {"src": f"images/{name}", **size, "page": pno, "box": [round(v, 1) for v in region]}
         last = self.sections[-1].blocks[-1] if self.sections[-1].blocks else None
-        if last is not None and last["t"] == "fig" and not last["caption"] and last["images"][0]["page"] == pno \
+        if last is not None and last["t"] == "fig" and not last["caption"] and last["images"] and last["images"][0]["page"] == pno \
                 and last["kind"] == z.kind == "picture":
             last["images"].append(image)  # panels (a), (b) of one figure: one block, under its one caption
             last["caption"] = caption
@@ -885,9 +1240,15 @@ def extract(pdf_path: Path, params: dict, overrides: dict, out_dir: Path, zones:
     for sec in doc["sections"]:
         for b in sec["blocks"]:
             b.pop("_page", None)
+            b.pop("_soft", None)
     _apply_replacements(doc, overrides.get("text_replace", []))
     pages = params.get("excerpt_of", {}).get("pages")
     boundaries.apply(doc, overrides.get("boundaries", {}), (lambda pno: pages[pno]) if pages else None)
+    for sec in doc["sections"]:
+        for b in sec["blocks"]:  # an unordered list: the reader draws the mark
+            if b.get("cls") == "item" and BULLET.match(plain(b["runs"])):
+                b["bullet"] = True
+                _strip_bullet(b["runs"])
     _demote_refs(doc)
     review += _heading_case(doc, overrides.get("heading_case", {}))
     return doc, review

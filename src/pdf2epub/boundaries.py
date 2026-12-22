@@ -64,8 +64,8 @@ def boundary_key(a: dict, b: dict) -> str:
 
 def suspicious(a: dict, b: dict) -> bool:
     """Two adjacent paragraphs that read as one: no closing mark, then lowercase."""
-    if not (is_prose(a) and is_prose(b)):
-        return False
+    if not (is_prose(a) and is_prose(b)) or b.get("bullet"):
+        return False  # (an item of a bulleted list may well open in lower case: "the kinds are / • small ones")
     ta, tb = plain(a["runs"]).strip(), plain(b["runs"]).strip()
     return bool(ta and tb and ta[-1].isalnum() and tb[0].islower())
 

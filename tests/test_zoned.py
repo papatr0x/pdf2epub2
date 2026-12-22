@@ -4,9 +4,13 @@ is. Synthetic pages, and zones given by hand: no model runs here."""
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pymupdf
 
+import re
+
+from pdf2epub import extract as extract_module
 from pdf2epub import zoned
 from pdf2epub.analyze import analyze
 from pdf2epub.layout import Zone, tidy
@@ -22,9 +26,10 @@ def zone(kind: str, first: int, last: int, x0: float = LEFT - 2, x1: float = RIG
 
 
 def convert(pages: list[list[tuple[float, int, str]]], zones: dict[int, list[Zone]],
-            photo: pymupdf.Rect | None = None, params: dict | None = None) -> dict:
+            photo: pymupdf.Rect | None = None, params: dict | None = None, rules: tuple = (),
+            frame: tuple | None = None, strokes: tuple = ()) -> dict:
     """Pages of (x, line number, text), with the zones of each page; `photo`: where the
-    first page holds a raster picture."""
+    first page holds a raster picture; `rules`: (x0, y, x1) lines ruled across it."""
     pdf = pymupdf.open()
     for lines in pages:
         page = pdf.new_page(width=400, height=600)
@@ -32,8 +37,16 @@ def convert(pages: list[list[tuple[float, int, str]]], zones: dict[int, list[Zon
             pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 40))
             pix.set_rect(pix.irect, (120, 140, 160))
             page.insert_image(photo, pixmap=pix)
+        for x0, y0, x1, y1 in strokes if page.number == 0 else ():
+            page.draw_line((x0, y0), (x1, y1), width=0.5)
+        if frame is not None and page.number == 0:
+            page.draw_rect(pymupdf.Rect(*frame), width=0.5)
+            rules = ()
+        for x0, y, x1 in rules if page.number == 0 else ():
+            page.draw_line((x0, y), (x1, y), width=0.5)
         for x, n, text, *size in lines:  # (x, line, text[, size])
-            page.insert_text((x, TOP + LEADING * n), text, fontname=FONT, fontsize=size[0] if size else SIZE)
+            page.insert_text((x, TOP + LEADING * n), text, fontname=size[1] if len(size) > 1 else FONT,
+                             fontsize=size[0] if size else SIZE)  # (x, line, text[, size[, font]])
     path = Path(tempfile.mkdtemp()) / "synthetic.pdf"
     pdf.save(path)
     extra = params or {}
@@ -96,9 +109,10 @@ class Text(unittest.TestCase):
     def test_equation_image_does_not_draw_the_margin_number_again(self):
         # book F p21 (printed): "(2.16)" stood inside the equation's image and again beside it
         n = self.n
-        lines = self.first + [(10, n + 1, "(2.1)"), (LEFT + 60, n + 1, "a + b"), (LEFT + 60, n + 2, "= c + d")]
+        lines = self.first + [(10, n + 1, "(2.1)"), (LEFT + 60, n + 1, "a + b @"), (LEFT + 60, n + 2, "= c + d")]
         for box_left in (5, LEFT + 40):  # the model's box may or may not reach over the number
-            doc = convert([lines], {0: [zone("text", 0, n - 1), zone("formula", n + 1, n + 2, box_left, LEFT + 160)]})
+            with mock.patch.object(zoned.Zoned, "_unmapped", staticmethod(lambda c: c.c == "@")):  # a sign text cannot say
+                doc = convert([lines], {0: [zone("text", 0, n - 1), zone("formula", n + 1, n + 2, box_left, LEFT + 160)]})
             eq = next(b for s in doc["sections"] for b in s["blocks"] if b["t"] == "eq")
             self.assertEqual(eq["tag"], "(2.1)")
             self.assertGreater(eq["img"]["box"][0], 10 + pymupdf.get_text_length("(2.1)", FONT, SIZE))
@@ -196,6 +210,315 @@ class DelimiterInFormula(unittest.TestCase):
             doc = convert([lines], {0: [zone("text", 0, n - 1), zone("formula", n + 2, n + 3)]})
         eq = next(b for s in doc["sections"] for b in s["blocks"] if b["t"] == "eq")
         self.assertGreater(eq["img"]["box"][1], TOP + LEADING * (n + 1) - 9)
+
+
+class BookB(unittest.TestCase):
+    """What the first whole run of book B showed."""
+
+    def secs(self, doc):
+        return [(s["label"], s["title"]) for s in doc["sections"] if s["title"]]
+
+    def test_number_level_with_the_titles_second_line_names_its_own_chapter(self):
+        # the numeral, read after the title's first line, went to the next chapter
+        pages = []
+        zs = {}
+        for k, n in enumerate(("1", "2")):
+            pages.append([(LEFT + 60, 1, "A Title in", 20), (LEFT, 2, n, 34), (LEFT + 60, 3, "Two Lines", 20)] + para(6) + para(13))
+            zs[k] = [zone("picture", 0, 3, LEFT - 4, LEFT + 30), zone("section_header", 0, 3, LEFT + 56), zone("text", 6, 11),
+                     zone("text", 13, 18)]
+        doc = convert(pages, zs)
+        self.assertEqual(self.secs(doc), [("1", "A Title in Two Lines"), ("2", "A Title in Two Lines")])
+        self.assertFalse(any(b["t"] == "fig" for s in doc["sections"] for b in s["blocks"]))
+
+    def test_blank_page_notice_is_left_out(self):
+        doc = convert([para(0) + para(8), [(LEFT, 10, "This page intentionally left blank")], para(0)],
+                      {0: [zone("text", 0, 13)], 1: [zone("text", 10, 10)], 2: [zone("text", 0, 5)]})
+        self.assertNotIn("intentionally", " ".join(t for _, t in blocks(doc)))
+
+    def test_statement_in_body_type_under_a_drawing_is_text_not_its_caption(self):
+        first = para(0)
+        n = len(first)
+        lines = first + [(LEFT, n + 8, "Problem 9.5. A made-up statement about the drawing above.")]
+        doc = convert([lines], {0: [zone("text", 0, n - 1), zone("picture", n + 1, n + 6), zone("caption", n + 8, n + 8)]},
+                      photo=pymupdf.Rect(LEFT, TOP + LEADING * (n + 1), RIGHT, TOP + LEADING * (n + 6)))
+        fig = next(b for s in doc["sections"] for b in s["blocks"] if b["t"] == "fig")
+        self.assertEqual(plain(fig["caption"]), "")
+        self.assertIn("Problem 9.5.", " ".join(t for c, t in blocks(doc) if c != "fig"))
+
+    def test_one_line_equation_is_text_with_its_number(self):
+        first = para(0)
+        n = len(first)
+        doc = convert([first + [(LEFT + 80, n + 1, "a + b = c  (1)")] + para(n + 3)],
+                      {0: [zone("text", 0, n - 1), zone("formula", n + 1, n + 1), zone("text", n + 3, n + 3 + n)]})
+        eq = next(b for s in doc["sections"] for b in s["blocks"] if b.get("cls") == "eq")
+        self.assertEqual((plain(eq["runs"]).strip(), eq.get("tag")), ("a + b = c", "(1)"))
+
+    def test_chapter_opens_with_a_quotation_and_whose_it_is(self):
+        lines = [(LEFT, 1, "A Chapter Title", 20), (LEFT + 25, 4, "Some made-up words to open a chapter with.", 8.5),
+                 (LEFT + 200, 5, "A. Sage", 8.5)] + para(8) + para(15)
+        doc = convert([lines], {0: [zone("section_header", 0, 1), zone("text", 4, 5, LEFT + 20, RIGHT - 20),
+                                    zone("text", 8, 13), zone("text", 15, 20)]})
+        got = [(c, t) for c, t in blocks(doc) if c in ("quote", "attrib")]
+        self.assertEqual(got, [("quote", "Some made-up words to open a chapter with."), ("attrib", "A. Sage")])
+
+    def test_lines_flush_right_under_a_preface_are_its_signature(self):
+        first = para(0)
+        n = len(first)
+        name, place = "A. Writer", "A City, in May"
+        w = lambda t: pymupdf.get_text_length(t, FONT, SIZE)
+        doc = convert([first + [(RIGHT - w(name), n + 2, name), (RIGHT - w(place), n + 3, place)]],
+                      {0: [zone("text", 0, n - 1), zone("text", n + 2, n + 3, RIGHT - 120)]})
+        sig = [t for c, t in blocks(doc) if c == "signature"]
+        self.assertEqual(sig, ["A. Writer A City, in May"])
+
+    def test_statement_set_in_as_a_block_goes_on_over_the_page(self):
+        # the whole block starts a little in from the margin: read as a first-line indent, it opened a new paragraph
+        text = FILL * 2
+        rows = wrap(text, 0, LEFT + 6, RIGHT - 6)
+        a = [(x, k, t) for k, (x, t) in enumerate(rows[:3])]
+        b = [(x, k, t) for k, (x, t) in enumerate(rows[3:])]
+        body = para(8) + para(15)
+        doc = convert([body + [(x, 22 + k, t) for x, k, t in a], b + para(len(b) + 2)],
+                      {0: [zone("text", 8, 20), zone("text", 22, 24, LEFT + 4, RIGHT - 4)],
+                       1: [zone("text", 0, len(b) - 1, LEFT + 4, RIGHT - 4), zone("text", len(b) + 2, len(b) + 8)]})
+        self.assertTrue(any(" ".join(text.split()) == t for _, t in blocks(doc)))
+
+    def test_ruled_table_set_in_columns_is_written_as_a_table(self):
+        # the model's "table" zones all went out as drawings of themselves
+        first = para(0)
+        n = len(first)
+        cols = (LEFT + 40, LEFT + 120, LEFT + 200)
+        grid = [("Kind", "Ann", "Sum"), ("apples", "4", "13"), ("pears", "8", "13"), ("plums", "1", "13")]
+        lines = first + [(x, n + 2 + k, t) for k, row in enumerate(grid) for x, t in zip(cols, row)]
+        y = lambda line: TOP + LEADING * (line - 1) + 3  # just over that line
+        rules = [(LEFT + 36, y(n + 2), LEFT + 240), (LEFT + 36, y(n + 3), LEFT + 240), (LEFT + 36, y(n + 6), LEFT + 240)]
+        doc = convert([lines], {0: [zone("text", 0, n - 1), zone("table", n + 2, n + 5, LEFT + 30, LEFT + 250)]}, rules=rules)
+        table = next(b for s in doc["sections"] for b in s["blocks"] if b["t"] == "table")
+        self.assertEqual([[plain(c) for c in row["cells"]] for row in table["rows"]], [list(r) for r in grid])
+        self.assertTrue(table["rows"][0].get("head"))
+        self.assertFalse(any(b["t"] == "fig" for s in doc["sections"] for b in s["blocks"]))
+
+    def test_figures_listed_over_two_lines_are_text(self):
+        first = para(0)
+        n = len(first)
+        doc = convert([first + [(LEFT + 30, n + 2, "1, 2, 4, 8, 16, 32, 64, 128, 256, 512,"), (LEFT + 40, n + 3, "1024, 2048, . . .")]
+                       + para(n + 5)],
+                      {0: [zone("text", 0, n - 1), zone("code", n + 2, n + 3), zone("text", n + 5, n + 5 + n)]})
+        eqs = [t for c, t in blocks(doc) if c == "eq"]
+        self.assertEqual(eqs, ["1, 2, 4, 8, 16, 32, 64, 128, 256, 512,", "1024, 2048, . . ."])
+        self.assertFalse(any(b["t"] == "fig" for s in doc["sections"] for b in s["blocks"]))
+
+    def test_derivation_set_line_under_line_is_text_each_line_with_its_number(self):
+        # each line can be said, but two of them made the whole a drawing
+        first = para(0)
+        n = len(first)
+        doc = convert([first + [(LEFT + 60, n + 1, "x = a + b + c"), (LEFT + 70, n + 2, "= b + c + a  (4)")] + para(n + 4)],
+                      {0: [zone("text", 0, n - 1), zone("formula", n + 1, n + 2), zone("text", n + 4, n + 4 + n)]})
+        eq = [(plain(b["runs"]).strip(), b.get("tag")) for s in doc["sections"] for b in s["blocks"] if b.get("cls") == "eq"]
+        self.assertEqual(eq, [("x = a + b + c", None), ("= b + c + a", "(4)")])
+        self.assertFalse(any(b["t"] == "eq" for s in doc["sections"] for b in s["blocks"]))
+
+    def test_statement_in_a_frame_with_its_formulas_is_text_in_a_box(self):
+        # the frame with two displayed formulas was taken for a listing and drawn whole
+        first = para(0)
+        n = len(first)
+        lines = first + [(LEFT + 6, n + 2, "Problem 9.9 (a made-up contest)."), (LEFT + 6, n + 3, "Let a, b be numbers such that"),
+                         (LEFT + 90, n + 5, "a + b = 1"), (LEFT + 6, n + 7, "holds. Prove that"), (LEFT + 90, n + 9, "a - b = 1.")] \
+            + para(n + 12)
+        top, bottom = TOP + LEADING * (n + 1) + 2, TOP + LEADING * (n + 9) + 6
+        frame = [(LEFT, top, RIGHT), (LEFT, bottom, RIGHT)]
+        zs = {0: [zone("text", 0, n - 1), zone("text", n + 2, n + 3, LEFT + 4, RIGHT - 4), zone("formula", n + 5, n + 5, LEFT + 80, RIGHT - 80),
+                  zone("text", n + 7, n + 7, LEFT + 4, RIGHT - 4), zone("formula", n + 9, n + 9, LEFT + 80, RIGHT - 80),
+                  zone("text", n + 12, n + 12 + n)]}
+        doc = convert([lines], zs, rules=frame, frame=(LEFT, top, RIGHT, bottom))
+        got = [(b.get("cls"), bool(b.get("box")), plain(b["runs"]).strip()[:20]) for s in doc["sections"] for b in s["blocks"]
+               if b["t"] == "p"][1:5]
+        self.assertEqual(got, [("noindent", True, "Problem 9.9 (a made-"), ("eq", True, "a + b = 1"),
+                               ("noindent", True, "holds. Prove that"), ("eq", True, "a - b = 1.")])
+        self.assertFalse(any(b["t"] == "fig" for s in doc["sections"] for b in s["blocks"]))
+
+    def test_item_whose_sentence_ends_over_the_page_as_plain_text_stays_one_item(self):
+        text = "(b) " + FILL * 2
+        rows = wrap(text, 0, LEFT, RIGHT)
+        rest = [(x, k, t) for k, (x, t) in enumerate(rows[3:])]
+        body = para(8) + para(15)
+        doc = convert([body + [(x, 22 + k, t) for k, (x, t) in enumerate(rows[:3])], rest + para(len(rest) + 2)],
+                      {0: [zone("text", 8, 20), zone("list_item", 22, 24)],
+                       1: [zone("text", 0, len(rest) - 1), zone("text", len(rest) + 2, len(rest) + 8)]})
+        self.assertEqual([t for c, t in blocks(doc) if c == "item"], [" ".join(text.split())])
+
+    def test_list_item_cut_by_the_page_break_stays_one_item(self):
+        text = "(a) " + FILL * 2
+        rows = wrap(text, 0, LEFT + 10, RIGHT)
+        body = para(8) + para(15)
+        doc = convert([body + [(x, 22 + k, t) for k, (x, t) in enumerate(rows[:3])],
+                       [(x, k, t) for k, (x, t) in enumerate(rows[3:])] + para(len(rows) - 3 + 2)],
+                      {0: [zone("text", 8, 20), zone("list_item", 22, 24)],
+                       1: [zone("list_item", 0, len(rows) - 4), zone("text", len(rows) - 1, len(rows) + 5)]})
+        items = [t for c, t in blocks(doc) if c == "item"]
+        self.assertEqual(items, [" ".join(text.split())])
+
+    def test_index_page_boxed_as_a_table_is_still_the_index_with_sub_entries_and_turnovers(self):
+        body = para(0) + para(8) + para(16)
+        left = [(LEFT, "alpha 3"), (LEFT, "beta"), (LEFT + 3, "of one kind 5"), (LEFT + 3, "of another kind that is"),
+                (LEFT + 7, "long 6"), (LEFT, "gamma 7")]
+        first = [(LEFT, 0, "Index", 20)] + [(x, 3 + k, t, 7.5) for k, (x, t) in enumerate(left)]
+        second = [(LEFT, 3, "delta 9", 7.5), (LEFT, 4, "epsilon", 7.5), (LEFT + 3, 5, "of a kind 11", 7.5)]
+        doc = convert([body, first, second], {0: [zone("text", 0, 22)],
+                                              1: [zone("section_header", -1, 0), zone("document_index", 3, 8)],
+                                              2: [zone("table", 3, 5)]})
+        ix = [(b["level"], plain(b["runs"])) for s in doc["sections"] for b in s["blocks"] if b["t"] == "ix"]
+        self.assertEqual(ix, [(0, "alpha 3"), (0, "beta"), (1, "of one kind 5"), (1, "of another kind that is long 6"),
+                              (0, "gamma 7"), (0, "delta 9"), (0, "epsilon"), (1, "of a kind 11")])
+        self.assertFalse(any(b["t"] == "fig" for s in doc["sections"] for b in s["blocks"]))
+
+
+class BookC(unittest.TestCase):
+    """What the first whole run of book C showed."""
+
+    def test_section_head_the_analysis_knows_is_no_chapter_however_large(self):
+        # every second-level head, set larger than the size chapters start at, opened a chapter
+        lines = [(LEFT, 1, "A Chapter Title", 22)] + para(4) + [(LEFT, 12, "A Section Head", 15)] + para(14)
+        doc = convert([lines], {0: [zone("section_header", 0, 1), zone("text", 4, 9), zone("section_header", 12, 12),
+                                    zone("text", 14, 19)]},
+                      params={"section_heads": [{"font": "Times-Roman", "size": 15.0, "level": 2}], "heading_min_size": 13.8})
+        self.assertEqual([s["title"] for s in doc["sections"] if s["title"]], ["A Chapter Title"])
+        self.assertIn(("h2", "A Section Head"), blocks(doc))
+
+    def quoted(self):
+        text = ("Words of someone else are set in from both margins of the page, line after line, as far as they go on, "
+                "and they go on for a while yet so that the passage takes four lines or more of the measure it is set to.")
+        return [(x, t) for x, t in wrap(text, 0, LEFT + 30, RIGHT - 50)]
+
+    def test_passage_set_in_from_both_margins_is_a_quotation_with_whose_it_is(self):
+        first = para(0)
+        n = len(first)
+        q = self.quoted()
+        who = "(Someone, 1999, p. 9)"
+        lines = first + [(x, n + 1 + k, t) for k, (x, t) in enumerate(q)] \
+            + [(max(x + pymupdf.get_text_length(t, FONT, SIZE) for x, t in q) - pymupdf.get_text_length(who, FONT, SIZE), n + 1 + len(q), who)] + para(n + 3 + len(q))
+        doc = convert([lines], {0: [zone("text", 0, n - 1), zone("text", n + 1, n + len(q), LEFT + 16, RIGHT - 16),
+                                    zone("text", n + 1 + len(q), n + 1 + len(q), LEFT + 150, RIGHT - 16),
+                                    zone("text", n + 3 + len(q), n + 3 + len(q) + n)]})
+        got = [(c, t) for c, t in blocks(doc) if c in ("quote", "attrib")]
+        self.assertEqual(got, [("quote", " ".join(t for _, t in q)), ("attrib", who)])
+
+    def test_quotation_cut_by_the_page_break_is_one_quotation(self):
+        q = self.quoted()
+        body = para(0) + para(8) + para(16)
+        doc = convert([body + [(x, 24 + k, t) for k, (x, t) in enumerate(q[:2])],
+                       [(x, k, t) for k, (x, t) in enumerate(q[2:])] + para(5) + para(13) + para(21)],
+                      {0: [zone("text", 0, 6), zone("text", 8, 14), zone("text", 16, 22), zone("text", 24, 25, LEFT + 16, RIGHT - 16)],
+                       1: [zone("text", 0, len(q) - 3, LEFT + 16, RIGHT - 16), zone("text", 5, 11), zone("text", 13, 19),
+                           zone("text", 21, 27)]})
+        self.assertEqual([t for c, t in blocks(doc) if c == "quote"], [" ".join(t for _, t in q)])
+
+    def test_two_bullets_boxed_as_one_item_are_two_and_the_reader_draws_the_marks(self):
+        first = para(0)
+        n = len(first)
+        lines = first + [(LEFT + 18, n + 1, "\u2022 when one thing is so"), (LEFT + 18, n + 2, "\u2022 when another thing is so and its words"),
+                         (LEFT + 30, n + 3, "run on")]
+        dot = re.compile(r"\s*\u00b7\s")  # the mark the test font has
+        with mock.patch.object(zoned, "BULLET", dot), mock.patch.object(extract_module, "BULLET", dot):
+            doc = convert([lines], {0: [zone("text", 0, n - 1), zone("list_item", n + 1, n + 3)]})
+        items = [(plain(b["runs"]), b.get("bullet")) for s in doc["sections"] for b in s["blocks"] if b.get("cls") == "item"]
+        self.assertEqual(items, [("when one thing is so", True), ("when another thing is so and its words run on", True)])
+
+    def test_paragraph_set_in_under_a_list_item_is_more_of_the_item(self):
+        first = para(0)
+        n = len(first)
+        item = wrap("1. " + FILL, 0, LEFT + 18, RIGHT)
+        item = [item[0]] + [(LEFT + 36, t) for _, t in item[1:]]
+        more = wrap(FILL, 0, LEFT + 36, RIGHT)
+        k = n + 1 + len(item)
+        lines = first + [(x, n + 1 + j, t) for j, (x, t) in enumerate(item)] + [(x, k + j, t) for j, (x, t) in enumerate(more)]
+        doc = convert([lines], {0: [zone("text", 0, n - 1), zone("list_item", n + 1, k - 1), zone("text", k, k + len(more) - 1, LEFT + 34)]})
+        got = [c for c, _ in blocks(doc)][-2:]
+        self.assertEqual(got, ["item", "item-more"])
+
+    def test_table_drawn_as_a_grid_is_a_table_and_its_caption_over_it_is_said_once(self):
+        first = para(0)
+        n = len(first)
+        x = (LEFT + 20, LEFT + 150, LEFT + 280)
+        y = [TOP + LEADING * (n + 3 + k) - 10 for k in range(4)]
+        cells = [("Kind", "What it is"), ("one", "the first"), ("two", "the second")]
+        lines = first + [(LEFT + 20, n + 1, "Table 9.1. Two kinds of thing", 8)] \
+            + [(x[c] + 4, n + 3 + r, t) for r, row in enumerate(cells) for c, t in enumerate(row)]
+        strokes = [(x[0], yy, x[2], yy) for yy in y] + [(xx, y[0], xx, y[-1]) for xx in x]
+        doc = convert([lines], {0: [zone("text", 0, n - 1), zone("caption", n + 1, n + 1, LEFT + 18, LEFT + 200),
+                                    zone("table", n + 3, n + 5, x[0] - 2, x[2] + 2)]}, strokes=strokes)
+        table = next(b for s in doc["sections"] for b in s["blocks"] if b["t"] == "table")
+        self.assertEqual([[plain(c) for c in row["cells"]] for row in table["rows"]], [list(r) for r in cells])
+        self.assertEqual(plain(table["caption"]), "Table 9.1. Two kinds of thing")
+        self.assertNotIn("Table 9.1. Two kinds of thing", [t for _, t in blocks(doc)])
+
+    def test_name_and_lines_that_sign_a_foreword_are_one_block_line_by_line(self):
+        # the name, in bold body type, came out as a section head and the lines under it ran together
+        body = para(0) + para(8)
+        lines = body + [(LEFT, 16, "A. Writer", SIZE, "tibo"), (LEFT, 17, "Professor of Things"), (LEFT, 18, "University of Somewhere")]
+        doc = convert([lines], {0: [zone("text", 0, 6), zone("text", 8, 14), zone("section_header", 16, 16, LEFT - 2, LEFT + 80),
+                                    zone("text", 17, 18, LEFT - 2, LEFT + 160)]})
+        last = doc["sections"][-1]["blocks"][-1]
+        self.assertEqual((last["t"], plain(last["runs"])), ("p", "A. Writer\nProfessor of Things\nUniversity of Somewhere"))
+        self.assertFalse(any(b["t"] == "h3" for s in doc["sections"] for b in s["blocks"]))
+
+    def test_index_entry_goes_on_at_the_top_of_the_next_page(self):
+        body = para(0) + para(8) + para(16)
+        first = [(LEFT, 0, "Index", 20), (LEFT, 3, "alpha 3", 7.5), (LEFT, 4, "beta: of one kind 5; of another", 7.5)]
+        second = [(LEFT + 8, 3, "kind that is long 6", 7.5), (LEFT, 4, "gamma 7", 7.5)]
+        doc = convert([body, first, second], {0: [zone("text", 0, 22)], 1: [zone("section_header", -1, 0), zone("document_index", 3, 4)],
+                                              2: [zone("document_index", 3, 4)]})
+        ix = [plain(b["runs"]) for s in doc["sections"] for b in s["blocks"] if b["t"] == "ix"]
+        self.assertEqual(ix, ["alpha 3", "beta: of one kind 5; of another kind that is long 6", "gamma 7"])
+
+    def test_numbered_caption_at_the_margin_under_a_narrow_picture_is_its_caption(self):
+        first = para(0)
+        n = len(first)
+        photo = pymupdf.Rect(LEFT + 130, TOP + LEADING * (n + 1), LEFT + 190, TOP + LEADING * (n + 5))
+        lines = first + [(LEFT, n + 6, "Figure 9.1. A small thing", 8)]
+        doc = convert([lines], {0: [zone("text", 0, n - 1), Zone("picture", 0.9, photo.x0, photo.y0, photo.x1, photo.y1),
+                                    zone("caption", n + 6, n + 6, LEFT - 2, LEFT + 100)]}, photo=photo)
+        fig = next(b for s in doc["sections"] for b in s["blocks"] if b["t"] == "fig")
+        self.assertEqual(plain(fig["caption"]), "Figure 9.1. A small thing")
+
+
+class Listings(unittest.TestCase):
+    """Algorithms set as numbered lines (book F's framed "tables")."""
+
+    def page(self, extra=()):
+        first = para(0)
+        n = len(first)
+        code = [("1:", 0, "Algorithm go(x, y):"), ("2:", 20, "for all x do"), ("3:", 40, "y = x + 1"), ("4:", 20, "return y")]
+        lines = first + [(LEFT + 10, n + 2 + k, num) for k, (num, _, _) in enumerate(code)] \
+            + [(LEFT + 30 + dx, n + 2 + k, text) for k, (_, dx, text) in enumerate(code)] + [(x, n + line, t, size) for x, line, t, size in extra]
+        return [lines], {0: [zone("text", 0, n - 1), zone("code", n + 2, n + 5 + (1 if extra else 0))]}
+
+    def test_numbered_lines_are_written_as_lines_each_as_far_in_as_set(self):
+        # they went out as a drawing of the box; read as a table they made two columns
+        doc = convert(*self.page())
+        fig = next(b for s in doc["sections"] for b in s["blocks"] if b["t"] == "fig")
+        self.assertEqual((fig["kind"], fig["origin"], fig["images"]), ("listing", "text", []))
+        self.assertEqual([(line["n"], plain(line["runs"])) for line in fig["lines"]],
+                         [("1:", "Algorithm go(x, y):"), ("2:", "for all x do"), ("3:", "y = x + 1"), ("4:", "return y")])
+        self.assertEqual([line["indent"] for line in fig["lines"]], [0.0, 2.0, 4.0, 2.0])
+
+    def test_listing_with_a_line_text_cannot_say_stays_a_drawing(self):
+        doc = convert(*self.page(extra=[(LEFT + 60, 6, "3N", 6)]))  # a script row of its own
+        fig = next(b for s in doc["sections"] for b in s["blocks"] if b["t"] == "fig")
+        self.assertEqual((fig["origin"], len(fig["images"])), ("fallback", 1))
+
+    def test_listing_with_a_bar_set_apart_from_its_letter_stays_a_drawing(self):
+        # book F: the bar over a set's name came as a line of its own and ended the line above
+        doc = convert(*self.page(extra=[(LEFT + 60, 6, "\u00af", 10)]))
+        fig = next(b for s in doc["sections"] for b in s["blocks"] if b["t"] == "fig")
+        self.assertEqual((fig["origin"], len(fig["images"])), ("fallback", 1))
+
+    def test_listing_lines_reach_the_book(self):
+        from pdf2epub.epub import section_html
+        doc = convert(*self.page())
+        html = "".join(section_html(sec) for sec in doc["sections"])
+        self.assertIn('<span class="lno"', html)
+        self.assertIn("for all x do", html)
 
 
 class BackMatter(unittest.TestCase):

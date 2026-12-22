@@ -140,6 +140,8 @@ def _signature(b: dict) -> str:
             text = plain(b["caption"]) + " :: " + text
     elif b["t"] == "fig":
         text = f"[{len(b['images'])} image(s)] " + plain(b.get("caption", []))
+        if b.get("lines"):  # a listing written as text
+            text += " :: " + " / ".join(f"{line['n']} +{line['indent']} {plain(line['runs'])}" for line in b["lines"])
     else:
         text = plain(b.get("runs", []))
         if b.get("term"):

@@ -77,6 +77,10 @@ p.biblio { font-size: 0.92em; text-indent: -1.5em; padding-left: 1.5em; text-ali
 figure { margin: 1.2em 0; text-align: center; page-break-inside: avoid; break-inside: avoid; }
 figure img { max-width: 100%; max-height: 90vh; height: auto; }
 figcaption { font-size: 0.85em; margin-top: 0.4em; text-align: left; }
+figure.listing { page-break-inside: auto; break-inside: auto; }
+div.listing { border: 1px solid; padding: 0.4em 0.6em; text-align: left; font-size: 0.92em; }
+div.listing p { margin: 0.15em 0; text-align: left; }
+span.lno { display: inline-block; text-indent: 0; }
 a.noteref { text-decoration: none; }
 sup, sub { font-size: 0.7em; line-height: 0; }
 em.ic { padding-right: 0.1em; }
@@ -413,6 +417,15 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
                            f'width: {im["width_em"]}em; height: {round(im["width_em"] / _aspect(im["src"]), 2)}em', "eq")
                 if im["src"].endswith(".svg") and SVG_ROOT and im.get("width_em")
                 else f'<img src="../{escape(im["src"])}" alt="{alt}"/>' for im in b["images"])
+            cls = ""
+            if b.get("lines"):  # an algorithm's numbered lines: each hangs under its own start
+                room = max(len(line["n"]) for line in b["lines"]) * 0.55 + 0.6
+                imgs = '<div class="listing">' + "".join(
+                    f'<p style="padding-left: {round(room + line["indent"] + 1, 2)}em; '
+                    f'text-indent: -{round(room + line["indent"] + 1, 2)}em">'
+                    f'<span class="lno" style="width: {round(room + line["indent"], 2)}em">{escape(line["n"])}</span>'
+                    f'{runs_html(line["runs"], sid)}</p>' for line in b["lines"]) + "</div>"
+                cls = ' class="listing"'
             cap = f"<figcaption>{runs_html(b['caption'], sid)}</figcaption>" if b["caption"] else ""
             fid = ""
             if b.get("number"):
@@ -421,7 +434,7 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
                     fid += "-cont"
                 fig_ids.add(fid)
                 fid = f' id="{fid}"'
-            parts.append(f"<figure{fid}>{imgs}{cap}</figure>")
+            parts.append(f"<figure{fid}{cls}>{imgs}{cap}</figure>")
     if in_list:
         parts.append("</ul>")
     if in_quote:
