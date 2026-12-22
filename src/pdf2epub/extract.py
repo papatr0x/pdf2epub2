@@ -483,6 +483,8 @@ def book_context(all_rows: dict[int, list[Row]], doc: pymupdf.Document | None = 
 
 
 class Extractor:
+    near: list[Row] = []  # the page's lines, when the zoned engine draws a formula through this one
+
     def __init__(self, pdf_path: Path, params: dict, overrides: dict, out_dir: Path,
                  drop_filler: bool = True):
         self.doc = pymupdf.open(pdf_path)
@@ -1340,7 +1342,10 @@ class Extractor:
             self._stack_formulas(lines)
             rows = [row for row in rows if row.get("cells") is not None]
         spread = lambda v: max(v) - min(v) if v else 0  # noqa: E731
-        align = ["r" if spread(b) + 1 < spread(a) else "l" for a, b in zip(x0s, x1s)]
+        def wordy(k: int) -> bool:  # sentences that fill the column end at its right edge too
+            said = [plain(row["cells"][k]).split() for row in rows if k < len(row["cells"]) and row["cells"][k]]
+            return bool(said) and sum(map(len, said)) > 5 * len(said)
+        align = ["r" if spread(b) + 1 < spread(a) and not wordy(k) else "l" for k, (a, b) in enumerate(zip(x0s, x1s))]
         return {"t": "table", "rows": rows, "align": align}
 
     def _stack_formulas(self, lines: list[tuple[dict, Row, list]]) -> None:
@@ -2178,10 +2183,19 @@ class Extractor:
         for c in marks[1:]:
             keep |= pymupdf.Rect(c.x0, c.y0, c.x1, c.y1)
         mine = {id(c) for c in chars}
+        own = [pymupdf.Rect(c.x0, c.y0, c.x1, c.y1) for c in marks]
         drop = [pymupdf.Rect(m_.x0 + 0.3 * (m_.x1 - m_.x0), m_.base - 0.3 * m_.size, m_.x1 - 0.3 * (m_.x1 - m_.x0), m_.base - 0.2 * m_.size)
                 for o in others for m_ in o.chars
                 if id(m_) not in mine and m_.base and not m_.c.isspace()
                 and box.intersects(pymupdf.Rect(m_.x0, m_.y0, m_.x1, m_.y1))]
+        for m_ in (m_ for o in self.near for m_ in o.chars):  # the tails of the line above, the heads of the one below
+            if not m_.base or m_.c.isspace() or abs(m_.base - r.chars[0].base) < 0.6 * m_.size \
+                    or not box.intersects(pymupdf.Rect(m_.x0, m_.y0, m_.x1, m_.y1)):
+                continue
+            spot = pymupdf.Rect(m_.x0 + 0.3 * (m_.x1 - m_.x0), m_.base - 0.3 * m_.size,
+                                m_.x1 - 0.3 * (m_.x1 - m_.x0), m_.base - 0.2 * m_.size)
+            if not any(spot.intersects(q) for q in own):
+                drop.append(spot)
         path = self._formula(page, pno, keep | box, box, f"p{pno:03d}-m{self.math_images}", drop)
         self.math_images += 1
         self.stats["math_images"] += 1

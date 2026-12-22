@@ -54,6 +54,20 @@ def tidy(raw: list[Zone], min_score: float = MIN_SCORE) -> list[Zone]:
     of two boxes over the same place the surer one stays."""
     boxes = sorted((z for z in raw if z.score >= min_score and z.area > 0), key=lambda z: -z.score)
     holders = [z for z in boxes if z.kind in CONTAINERS]
+
+    def union(h: Zone) -> bool:
+        """A box drawn round a caption and the figure or table it names, when each has a
+        box of its own beside the other: it holds nothing the two do not."""
+        inside = [z for z in boxes if z is not h and z.area < h.area and _overlap(z, h) > 0.8 * z.area]
+        caps = [z for z in inside if z.kind == "caption" and z.score > h.score]
+        parts = [z for z in inside if z.kind == h.kind]
+        beside = [c for c in boxes if c.kind == "caption" and c.x1 <= h.x0 + 2]  # one in the margin by each part's top
+        named = {id(c) for c in beside for p in parts if abs(c.y0 - p.y0) < 12}
+        return len(named) > 1 or any(_overlap(c, p) == 0 for c in caps for p in parts)
+
+    drop = {id(h) for h in holders if union(h)}
+    holders = [h for h in holders if id(h) not in drop]
+    boxes = [z for z in boxes if id(z) not in drop]
     kept: list[Zone] = []
     for z in boxes:
         if any(h is not z and h.area > z.area and _overlap(z, h) > 0.8 * z.area for h in holders):

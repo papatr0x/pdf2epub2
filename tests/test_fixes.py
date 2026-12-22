@@ -412,6 +412,12 @@ class Tables(unittest.TestCase):
         self.assertEqual(_tex_math(";", "CMMI10"), ",")
         self.assertEqual(_tex_math(":", "Times-Roman"), ":")
 
+    def test_tex_symbol_font_holds_no_digits(self):
+        # book D: the last column of a table, for infinitely many, was headed "1"
+        from pdf2epub.textline import _tex_math
+        self.assertEqual([_tex_math(c, "MT2SYS") for c in "012"], ["\u2032", "\u221e", "\u2208"])
+        self.assertEqual([_tex_math("1", f) for f in ("Symbol", "MT2MIT", "Times-Roman")], ["1", "1", "1"])
+
     def test_grid_of_lines_is_read_as_a_table(self):
         import types
         import pymupdf

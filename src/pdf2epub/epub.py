@@ -44,6 +44,7 @@ ul { margin: 0.4em 0; padding-left: 1.5em; list-style-type: disc; }
 ul li { margin: 0.3em 0; text-align: left; }
 p.runin { text-indent: -1.2em; padding-left: 1.2em; margin-top: 0.4em; }
 p.item { text-indent: -1.1em; padding-left: 1.1em; text-align: left; margin: 0.3em 0; }
+p.item.sub { margin-left: 1.6em; }
 p.item-more { text-indent: 0; padding-left: 1.1em; text-align: left; margin: 0.3em 0; }
 li p.item-more { padding-left: 0; margin: 0.3em 0 0; }
 p.attrib { text-indent: 0; text-align: right; }
@@ -74,6 +75,7 @@ svg.eq { max-width: 100%; vertical-align: middle; }
 div.box { border: 1px solid; padding: 0.4em 0.7em; margin: 1em 0; }
 div.box p:first-child { text-indent: 0; }
 p.biblio { font-size: 0.92em; text-indent: -1.5em; padding-left: 1.5em; text-align: left; margin-top: 0.25em; }
+p.biblio.sub { text-indent: -0.75em; }
 figure { margin: 1.2em 0; text-align: center; page-break-inside: avoid; break-inside: avoid; }
 figure img { max-width: 100%; max-height: 90vh; height: auto; }
 figcaption { font-size: 0.85em; margin-top: 0.4em; text-align: left; }
@@ -261,7 +263,7 @@ def runs_html(runs: list[Run], sec_id: str = "") -> str:
         nxt = runs[k + 1] if k + 1 < len(runs) else None
         if s == "i" and nxt is not None and ((nxt["s"] != "i" and MATH_VAR_END.search(r["t"])
                                               and len(r["t"].strip()) <= 3)
-                                             or (nxt["s"] in ("sup", "sub") and r["t"][-1:] in ")]}")):
+                                             or (nxt["s"][:3] in ("sup", "sub") and r["t"][-1:] in ")]}")):
             # an italic parenthesis leans into the exponent after it: "(n − 2)²"
             out.append(f'<em class="ic">{t}</em>')  # italic correction before upright text
             continue
@@ -286,8 +288,9 @@ def runs_html(runs: list[Run], sec_id: str = "") -> str:
             out.append(f"<strong>{t}</strong>")
         elif s == "sc":
             out.append(f'<span class="sc">{t}</span>')
-        elif s in ("sup", "sub"):
-            out.append(f"<{s}>{t}</{s}>")
+        elif s[:3] in ("sup", "sub"):  # "sub>sub": a script of a script
+            tags = s.split(">")
+            out.append("".join(f"<{x}>" for x in tags) + t + "".join(f"</{x}>" for x in reversed(tags)))
         else:
             out.append(t)
     return "".join(out)
@@ -380,7 +383,9 @@ def section_html(sec: dict, pages: dict[str, str] | None = None) -> str:
             else:
                 parts.append(f"<li>{body}</li>")
         elif b["t"] == "p":
-            classes = [c for c in (b.get("cls"), "spaced" if b.get("space") is True else "") if c and c != "quote"]
+            classes = [c for c in (b.get("cls"), "sub" if b.get("sub") else "", "spaced" if b.get("space") is True else "") if c and c != "quote"]
+            if b.get("set_lines"):  # lines that end where the book ends them
+                classes.append("set-lines")
             attr = f' class="{" ".join(classes)}"' if classes else ""
             tag = f'<span class="eqno">{escape(b["tag"])}</span>' if b.get("tag") else ""
             term = f'<span class="term">{runs_html(b["term"], sid)}</span> ' if b.get("term") else ""

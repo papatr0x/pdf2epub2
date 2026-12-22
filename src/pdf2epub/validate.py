@@ -161,16 +161,19 @@ def line_breaks(pages: list[str]) -> tuple[list[str], list[str]]:
     inside, between = [], []
     for html in pages:
         for m in BLOCK_WITH_BR.finditer(html):
-            lines = [" ".join(x.split()) for x in re.sub(r"<(?!br/>)[^>]+>", "", m.group(2)).split("<br/>")]
-            if max(map(len, lines)) < SET_LINE:
-                continue  # every line short: an address, a signature, a verse
-            inside_, between_ = _runs_on(lines)
-            inside += inside_
-            between += between_
+            # a drawing on a line of its own (a formula in a table's cell) parts what is around it
+            for part in DRAWN_LINE.split(m.group(2)):
+                lines = [" ".join(x.split()) for x in re.sub(r"<(?!br/>)[^>]+>", "", part).split("<br/>")]
+                if max(map(len, lines)) < SET_LINE or 'set-lines"' in m.group(0)[:80]:
+                    continue  # every line short: an address, a signature, a verse
+                inside_, between_ = _runs_on(lines)
+                inside += inside_
+                between += between_
     return inside, between
 
 
 BLOCK_WITH_BR = re.compile(r"<(p|li|td|th|h\d|figcaption)\b[^>]*>((?:(?!</\1>).)*?<br/>(?:(?!</\1>).)*)</\1>", re.S)
+DRAWN_LINE = re.compile(r"<br/>\s*<svg\b(?:(?!</svg>).)*</svg>\s*<br/>", re.S)
 SET_LINE = 45  # characters: lines all shorter than this were set one by one
 
 
@@ -228,6 +231,7 @@ def layout_checks(doc: dict) -> list[str]:
     found = boundaries.cases(doc)
     breaks = [c["key"] for c in found if c["decided"] != "keep"]
     kept = len(found) - len(breaks)
+    breaks += boundaries.cut_around_figures(doc)
     for s in doc["sections"]:
         for b in s["blocks"]:
             if boundaries.is_prose(b) and BULLET.search(plain(b["runs"])):

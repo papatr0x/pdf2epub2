@@ -26,6 +26,7 @@ ACCENTS = {
     "ˇ": "̌", "¸": "̧", "˘": "̆", "˙": "̇", "˚": "̊",
     "˛": "̨", "˝": "̋", "¯": "̄",
 }
+UNDER = {"˜": "\u0330", "¯": "\u0331"}  # the same marks set under a letter, on a line of their own
 DOTLESS = {"ı": "i", "ȷ": "j"}
 LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"})
 # control characters are layout (a tab after a list number, a leader before a page number
@@ -35,6 +36,8 @@ SMALL_CAPS_FONT = re.compile(r"(SC|SmallCaps|-Caps)$|SC[-_]|SmCp", re.IGNORECASE
 
 SCRIPT_SHIFT = 0.1  # baseline shift (fraction of glyph size) that means sup/sub
 MATH_SYMBOLS = set("()[]{}=+−×÷≥≤<>/|·±∓≠≈→⇒∑∏∫√")
+MATH_GAP = 0.17  # the same between two letters of a math font, which stand looser
+MATH_LETTERS = re.compile(r"MT\d*MI|CMMI|MathItalic|MTMI", re.I)
 WORD_GAP = 0.1  # glyph gap (fraction of font size) that means a missing word space
 FLAG_SUPERSCRIPT = 1
 FLAG_ITALIC = 2
@@ -212,7 +215,15 @@ TEX_MATH_ITALIC = re.compile(r"^(MT2B?MIT|CMMI|CMBX?MI)", re.I)
 TEX_MI_PUNCT = {":": ".", ";": ","}  # math italic sets its period and comma at these codes
 
 
+TEX_SYMBOLS = re.compile(r"^(?:MT2SY|MTSYN?|CMSY)", re.I)
+TEX_SY_DIGITS = {"0": "\u2032", "1": "\u221e", "2": "\u2208", "3": "\u220b"}  # ′ ∞ ∈ ∋: this font holds no digits
+
+
 def _tex_math(c: str, font: str) -> str:
+    if c == "\u20d7":  # a vector's arrow: readers' fonts show a box for it, so it is drawn with its letter
+        return "\ufffd"
+    if TEX_SYMBOLS.match(font):
+        return TEX_SY_DIGITS.get(c, c)
     return TEX_MI_PUNCT.get(c, c) if TEX_MATH_ITALIC.match(font) else c
 
 
@@ -234,12 +245,13 @@ def page_rows(page: pymupdf.Page, aliases: dict[str, str] | None = None) -> list
             chars = _drop_fake_spaces(_merge_accents(chars, direction), direction)
             if any(not c.c.isspace() for c in chars):
                 lines.append(Row(chars, direction))
+    lines = _marks_under(lines)
     _inline_fractions(page, lines)
     lines = [r for r in lines if any(not c.c.isspace() for c in r.chars)]
     rows = _merge_same_baseline([r for r in lines if r.horizontal]) + [r for r in lines if not r.horizontal]
     for row in rows:
         if row.horizontal:
-            row.chars = _implicit_spaces(_negations(row.chars))
+            row.chars = _implicit_spaces(_negations(_struck_letters(row.chars)))
             _script_shifts(row)
         row.letterspaced = _fix_letterspacing(row)
         row.runs = _build_runs(row.chars)
@@ -247,6 +259,7 @@ def page_rows(page: pymupdf.Page, aliases: dict[str, str] | None = None) -> list
     return rows
 
 
+STACKED = "stacked:"  # font name of the one sign that stands for a fraction drawn as set, with its text
 INLINE_FRACTION = 0.85  # numerator and denominator smaller than the line's text by this
 
 
@@ -286,14 +299,36 @@ def _inline_fractions(page: pymupdf.Page, lines: list[Row]) -> None:
             t = "".join(c.c for c in cs).strip()
             return f"({t})" if re.search(r"[\s+\-−±×·=<>]", t) else t
         text = part(top) + "/" + part(bottom)
+        hrow = next(row for row, c in chars if c is host)
+        if any("((" in p or (p[0] == "(" and "(" in p[1:] and p[1:-1] == "".join(c.c for c in cs).strip())
+               for p, cs in ((part(top), top), (part(bottom), bottom))):  # brackets in brackets: drawn as set
+            box = [c for _, c in num + den]
+            hrow.chars = sorted(hrow.chars + [Char("\ufffd", bar.x0, min(c.y0 for c in box), bar.x1, max(c.y1 for c in box),
+                                                   host.size, STACKED + text, host.flags & ~FLAG_SUPERSCRIPT, host.base)],
+                                key=lambda c: c.x0)
+            chars = [(row, c) for row in lines if row.horizontal for c in row.chars if not c.c.isspace()]
+            continue
         step = (bar.x1 - bar.x0) / len(text)
         made = [Char(ch, bar.x0 + k * step, host.y0, bar.x0 + (k + 1) * step, host.y1, host.size,
                      (top + bottom)[min(k, len(top + bottom) - 1)].font if ch != "/" else host.font,
                      host.flags & ~FLAG_SUPERSCRIPT, host.base)
                 for k, ch in enumerate(text)]
-        hrow = next(row for row, c in chars if c is host)
         hrow.chars = sorted(hrow.chars + made, key=lambda c: c.x0)
         chars = [(row, c) for row in lines if row.horizontal for c in row.chars if not c.c.isspace()]
+
+
+def _struck_letters(chars: list[Char]) -> list[Char]:
+    """TeX's Polish "Ł" (book A): an "L" with the stroke of another font, which has no
+    character of its own, printed over it."""
+    out = list(chars)
+    for bar in [c for c in chars if c.c == "\ufffd" and "CMR" in c.font]:
+        for k, c in enumerate(out):
+            if c.c in ("L", "l") and abs(c.base - bar.base) < 0.5 and bar.x0 >= c.x0 - 1 \
+                    and min(c.x1, bar.x1) - max(c.x0, bar.x0) > 0.5 * min(c.x1 - c.x0, bar.x1 - bar.x0):
+                out[k] = replace(c, c="Ł" if c.c == "L" else "ł")
+                out = [x for x in out if x is not bar and not (x.c.isspace() and abs(x.x0 - bar.x0) < 0.1 and x.font == bar.font)]
+                break
+    return out
 
 
 def _negations(chars: list[Char]) -> list[Char]:
@@ -307,6 +342,10 @@ def _negations(chars: list[Char]) -> list[Char]:
         j = k + 1
         while c.c == "\u0338" and j < len(chars) and chars[j].c.isspace():
             j += 1
+        if c.c == "\u223c" and k + 1 < len(chars) and chars[k + 1].c == "=" and abs(chars[k + 1].x0 - c.x0) < 0.1 * c.size:
+            out.append(replace(c, c="\u2245", y1=chars[k + 1].y1))  # a tilde set over an equals sign: "≅"
+            k += 2
+            continue
         if c.c == "\u0338" and j < len(chars):
             struck = unicodedata.normalize("NFC", chars[j].c + "\u0338")
             if len(struck) == 1:
@@ -337,21 +376,55 @@ def _script_shifts(row: Row) -> None:
     """Set superscript/subscript flags from geometry: a glyph smaller than the row's text
     whose baseline sits above (sup) or below (sub) the row baseline. MuPDF's own flag is
     unreliable in math (it marks full-size operators) and never marks subscripts."""
-    main = [c for c in row.chars if not c.c.isspace() and c.size >= 0.9 * row.size]
+    size = row.size
+    ink = [c for c in row.chars if not c.c.isspace()]
+    tall = [c for c in ink if c.size > 1.25 * size and c.c.isalnum()]
+    if len(tall) > 1:  # more small letters than others ("SS" with "Treatment" under it): they are the script
+        foot = statistics.median(c.base for c in tall)
+        off = [foot - c.base for c in ink if abs(c.size - size) < 0.1]
+        if all(0.1 * size < abs(x) < size for x in off) and all(abs(c.base - foot) < 0.5 for c in tall):
+            size = statistics.median(c.size for c in tall)
+    main = [c for c in ink if c.size >= 0.9 * size]
     if not main:
         return
     ref = statistics.median(c.base for c in main)
     chars = []
     for c in row.chars:
         flags = c.flags & ~(FLAG_SUPERSCRIPT | FLAG_SUBSCRIPT)
-        if not c.c.isspace() and c.size < 0.9 * row.size:
+        if not c.c.isspace() and c.size < 0.9 * size:
             shift = ref - c.base
             if shift > SCRIPT_SHIFT * c.size:
                 flags |= FLAG_SUPERSCRIPT
             elif shift < -SCRIPT_SHIFT * c.size:
                 flags |= FLAG_SUBSCRIPT
         chars.append(c if flags == c.flags else replace(c, flags=flags))
+    for k in range(1, len(chars) - 1):  # a power inside a subscript may come up to the line itself
+        a, c, b = chars[k - 1:k + 2]
+        if c.size < 0.75 * size and not c.c.isspace() and c.style not in ("sup", "sub") and a.style == b.style == "sub":
+            chars[k] = replace(c, flags=c.flags | FLAG_SUBSCRIPT)
     row.chars = _unstack_scripts(chars)
+
+
+def _unstack_inner(run: list[Char]) -> list[Char]:
+    """The same within one script: its own scripts, smaller, above and below its line."""
+    big = max(c.size for c in run)
+    out: list[Char] = []
+    k = 0
+    while k < len(run):
+        end = k
+        while end < len(run) and not run[end].c.isspace() and run[end].size < 0.87 * big:
+            end += 1
+        if end == k:
+            out.append(run[k])
+            k += 1
+            continue
+        part, foot = run[k:end], next((c.base for c in reversed(out) if not c.c.isspace()), None)
+        if foot is not None:
+            up = [c for c in part if c.base < foot - 0.05 * big]
+            part = up + [c for c in part if all(c is not u for u in up)]
+        out += part
+        k = end
+    return out
 
 
 def _unstack_scripts(chars: list[Char]) -> list[Char]:
@@ -381,6 +454,8 @@ def _unstack_scripts(chars: list[Char]) -> list[Char]:
             end += 1
         run = chars[k:end]
         marks = [x for x in run if not x.c.isspace()]
+        if len({x.style for x in marks}) == 1:  # a stack within the script ("δ" with "2" over "rot")
+            run = _unstack_inner(run)
         if len({x.style for x in marks}) == 2:  # a stack: its inner gaps are not spaces
             out += [x for x in marks if x.style == "sup"] + [x for x in marks if x.style == "sub"]
         else:
@@ -418,6 +493,26 @@ def _merge_accents(chars: list[Char], direction: tuple[float, float]) -> list[Ch
     return [c for k, c in enumerate(chars) if k not in drop]
 
 
+def _marks_under(lines: list[Row]) -> list[Row]:
+    """An accent alone on its line, under a letter of the line above ("u" with a tilde
+    below): it goes on its letter. Left as a line, it cuts the paragraph in two."""
+    out = []
+    for r in lines:
+        own = [c for c in r.chars if not c.c.isspace()]
+        host = None
+        if r.horizontal and len(own) == 1 and own[0].c in UNDER:
+            m = own[0]
+            host = next(((h, k) for h in lines if h is not r and h.horizontal for k, c in enumerate(h.chars)
+                         if c.c.isalpha() and 0.4 * m.size < m.y0 - c.y0 < 1.2 * m.size
+                         and min(m.x1, c.x1) - max(m.x0, c.x0) > 0.6 * min(m.x1 - m.x0, c.x1 - c.x0)), None)
+        if host is None:
+            out.append(r)
+            continue
+        h, k = host
+        h.chars[k] = replace(h.chars[k], c=h.chars[k].c + UNDER[own[0].c])
+    return out
+
+
 def _drop_fake_spaces(chars: list[Char], direction: tuple[float, float]) -> list[Char]:
     """Drop spaces whose following glyph starts at (or before) the space itself, and add
     the spaces some PDFs omit (words separated only by a positioning gap)."""
@@ -433,7 +528,8 @@ def _drop_fake_spaces(chars: list[Char], direction: tuple[float, float]) -> list
         elif out and out[-1].c != " ":
             prev = out[-1]
             gap = _span(c, direction)[0] - _span(prev, direction)[1]
-            if gap > WORD_GAP * min(prev.size, c.size):
+            loose = prev.font == c.font and all(x.c.isalpha() or x.c == "/" for x in (prev, c)) and MATH_LETTERS.search(c.font)  # "min" set as three variables
+            if gap > (MATH_GAP if loose else WORD_GAP) * min(prev.size, c.size):
                 out.append(replace(prev, c=" ", flags=prev.flags & ~FLAG_SUPERSCRIPT))
         out.append(c)
     return out
@@ -499,7 +595,11 @@ def _same_line(m: Row, row: Row) -> bool:
         scripts = max(a.size, b.size) < 0.9 * size
         return not scripts or min(a.y1, b.y1) - max(a.y0, b.y0) > 0.5 * min(a.y1 - a.y0, b.y1 - b.y0)
 
-    return not any(collide(a, b) for a in ink(m) for b in ink(row))
+    hits = [(a, b) for a in ink(m) for b in ink(row) if collide(a, b)]
+    if hits and abs(_baseline(m) - _baseline(row)) < 0.05 * size and all(max(a.size, b.size) < 0.9 * size for a, b in hits):
+        # two halves of one line that meet at a pile of scripts ("D" with primes over primes)
+        return min(m.x1, row.x1) - max(m.x0, row.x0) < size
+    return not hits
 
 
 def _scripts_of(m: Row, row: Row) -> bool:
@@ -551,7 +651,12 @@ def _join_chars(a: Row, b: Row) -> list[Char]:
             chars.append(replace(last, c=" ", x0=last.x1, x1=right.x0, flags=last.flags & ~FLAG_SUPERSCRIPT))
         return chars + right.chars
     out: list[Char] = []
-    for c in sorted(a.chars + b.chars, key=lambda c: (c.x0, c.c.isspace())):
+    order: dict[int, float] = {}
+    for piece in (a, b):  # as each piece reads: a ligature's "i" may be boxed past the letter after it
+        at = float("-inf")
+        for c in piece.chars:
+            at = order[id(c)] = max(at, c.x0) if at - c.x0 < 0.5 * c.size else c.x0
+    for c in sorted(a.chars + b.chars, key=lambda c: (order[id(c)], c.c.isspace())):
         if c.c.isspace():
             if out and not out[-1].c.isspace():
                 out.append(c)
@@ -592,9 +697,22 @@ def build_runs(chars: list[Char]) -> list[Run]:
 
 def _build_runs(chars: list[Char]) -> list[Run]:
     runs: list[Run] = []
+    over: Char | None = None  # the script that the next, smaller one hangs from
+    deep = ""
     for c in chars:
         t = c.c.translate(LIGATURES).translate(CONTROLS)
-        add_run(runs, t, "" if t.isspace() else c.style)
+        s = "" if t.isspace() else c.style
+        if s not in ("sup", "sub"):
+            if t == "_" and over is not None and c.size < 1.05 * over.size:
+                s = over.style  # an underscore between two scripts is one of them
+            elif not t.isspace():
+                over, deep = None, ""
+        elif over is None or s != over.style or c.size > 0.95 * over.size:
+            over, deep = c, ""
+        elif c.size < 0.87 * over.size:  # a script of a script: "x" with "j", and "i" under the "j"
+            deep = "sup" if c.base < over.base - 0.05 * over.size else "sub"
+            s = f"{s}>{deep}"
+        add_run(runs, t, s)
     for r in runs:  # small-caps digits are just old-style figures
         if r["s"] == "sc" and not any(ch.isalpha() for ch in r["t"]):
             r["s"] = ""

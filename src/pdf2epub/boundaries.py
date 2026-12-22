@@ -120,6 +120,25 @@ def cases(doc: dict) -> list[dict]:
     return out
 
 
+def cut_around_figures(doc: dict) -> list[str]:
+    """Sentences cut where nothing joins them any more: a figure, or a line in small
+    type (the name of a panel), stands between the halves, or a word is cut at its hyphen."""
+    out = []
+    for sec in doc["sections"]:
+        real = [b for b in sec["blocks"] if b["t"] != "pb"]
+        for i, b in enumerate(real):
+            j = i - 1
+            while j >= 0 and (real[j]["t"] == "fig" or real[j].get("cls") == "small"):
+                j -= 1
+            if j < 0 or b.get("bullet") or not (is_prose(real[j]) and is_prose(b)):
+                continue
+            a, nxt = plain(real[j]["runs"]).strip(), plain(b["runs"]).strip()
+            hyphen = bool(re.search(r"[^\W\d_][-\u2010\u00ad]$", a))
+            if nxt[:1].islower() and (hyphen or (j < i - 1 and (a[-1:].isalnum() or a[-1:] == ","))):
+                out.append(boundary_key(real[j], b))
+    return out
+
+
 def apply(doc: dict, decisions: dict[str, str], book_page=None) -> int:
     """Settle each suspicious boundary: the decision in ``decisions`` (by key), else
     the geometry's. "join" makes one paragraph (a page marker between them goes

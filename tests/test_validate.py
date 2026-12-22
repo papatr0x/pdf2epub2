@@ -5,6 +5,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
+from pdf2epub import boundaries
 from pdf2epub.validate import content_checks, line_breaks, reader_overrides
 
 
@@ -45,6 +46,20 @@ class ReaderSettings(unittest.TestCase):
         self.assertTrue(reader_overrides(epub(body='<p style="font-size: 55%">x</p>')))
 
 
+class SentencesCut(unittest.TestCase):
+    def cut(self, *blocks):
+        return boundaries.cut_around_figures({"sections": [{"blocks": [
+            {"t": "fig", "images": [], "caption": []} if b is None else {"t": "p", "runs": [{"t": b[0], "s": ""}], **b[1]} for b in blocks]}]})
+
+    def test_sentence_cut_by_a_figure_and_the_name_of_its_panel(self):
+        a, b = ("The box moves by means of", {}), ("its own weight alone.", {})
+        self.assertEqual(len(self.cut(a, ("(a) The box", {"cls": "small"}), None, b)), 1)
+        self.assertEqual(self.cut(("The box moves.", {}), None, b), [])
+
+    def test_word_cut_at_its_hyphen(self):
+        self.assertEqual(len(self.cut(("The box moves under the rain-", {}), ("bows and stops.", {}))), 1)
+
+
 class KeptLineBreaks(unittest.TestCase):
     def test_wrapped_copyright_lines_are_inside_a_sentence(self):
         # book B's copyright page kept the printed lines of one sentence
@@ -54,6 +69,15 @@ class KeptLineBreaks(unittest.TestCase):
         inside, between = line_breaks([html])
         self.assertEqual(len(inside), 2)
         self.assertEqual(between, [])
+
+    def test_lines_the_book_ends_on_purpose_are_no_broken_sentence(self):
+        html = '<p class="noindent set-lines">Look at the made-up thing and all of its many parts<br/>for the purpose of this test</p>'
+        self.assertEqual(line_breaks([html]), ([], []))
+
+    def test_formula_drawn_on_a_line_of_its_own_breaks_no_sentence(self):
+        html = ('<table><tr><td>Work out the sum of all of the cakes in the shop, as in<br/><svg class="math"><title>x = y</title></svg>'
+                "<br/>if the number of cakes in the shop is known to all of them</td></tr></table>")
+        self.assertEqual(line_breaks([html]), ([], []))
 
     def test_line_ending_in_a_little_word_is_inside_a_sentence(self):
         # book B's epigraph attribution broken inside the title of the work
