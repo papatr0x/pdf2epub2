@@ -21,6 +21,7 @@ from pathlib import Path
 import pymupdf
 
 from pdf2epub import boundaries, frontmatter
+from pdf2epub.cover import fit_cover
 from pdf2epub.extract import (BIBLIO_TITLE, BULLET, CAPTION_LABEL, EQ_NUMBER, EQ_TAG, INDEX_LOCATOR_END, INDEX_TITLE,
                               MATH_FONT, SUSPENDED, SYMBOL_FONT, TURNED_MIN_ROWS, URL_BREAK, PageReader, Section,
                               _apply_replacements, _cells, _demote_refs, _heading_case, _strip_bullet, book_context,
@@ -220,15 +221,17 @@ class Zoned:
         return doc, list(self.review.values())
 
     def _cover(self, pno: int) -> dict:
-        page = self.doc[pno]
+        page, path = self.doc[pno], self.img_dir / "cover.jpg"
         kept = self._own_file(page, unrotated_rect(page), [], 0.85)
         if kept:
             data, w, h = kept
-            (self.img_dir / "cover.jpg").write_bytes(data)
-            return {"src": "images/cover.jpg", "w": w, "h": h}
-        pix = render_unrotated(page, unrotated_rect(page), self.p["image_dpi"] / 72, 0)
-        pix.save(self.img_dir / "cover.jpg", jpg_quality=88)  # a cover is a picture: as PNG it weighs several times more
-        return {"src": "images/cover.jpg", "w": pix.width, "h": pix.height}
+            path.write_bytes(data)
+        else:
+            pix = render_unrotated(page, unrotated_rect(page), self.p["image_dpi"] / 72, 0)
+            pix.save(path, jpg_quality=88)  # a cover is a picture: as PNG it weighs several times more
+            w, h = pix.width, pix.height
+        w, h = fit_cover(path, w, h)
+        return {"src": "images/cover.jpg", "w": w, "h": h}
 
     def _emit(self, block: dict) -> None:
         if self.pb and block["t"] != "pb":

@@ -91,9 +91,9 @@ aside.footnote p { text-indent: 0; margin: 0.4em 0; text-align: left; }
 .titlepage { text-align: center; margin-top: 25%; }
 .titlepage h1 { margin-bottom: 0.5em; }
 .titlepage .author { font-size: 1.2em; }
-body.cover { margin: 0; padding: 0; }
-div.cover { margin: 0; padding: 0; height: 100vh; text-align: center; }
-div.cover svg { width: 100%; height: 100%; }
+body.cover { margin: 0; padding: 0; height: 100%; }
+div.cover { margin: 0; padding: 0; height: 100%; text-align: center; }
+div.cover svg { display: block; width: 100%; height: 100%; max-height: 75vh; }
 nav#toc h1 { margin-top: 1.5em; }
 nav#toc ol { list-style: none; padding-left: 0; margin: 0; }
 nav#toc > ol > li { margin: 0.6em 0; }
@@ -569,7 +569,9 @@ def build(doc: dict, out_dir: Path, epub_path: Path) -> Path:
 
 
 def _cover_page(cover: dict, lang: str, title: str) -> str:
-    """Full-page cover; the SVG wrapper keeps the aspect ratio on every screen size."""
+    """Full-page cover; the SVG wrapper keeps the aspect ratio on every screen size. Its height is
+    that of the page, not of the window: a reader's margins make the page shorter, and what stuck
+    out below was cut (book F: the authors' names)."""
     w, h = cover["w"], cover["h"]
     body = (
         '<div class="cover">'

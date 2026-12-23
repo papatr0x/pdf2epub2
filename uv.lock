@@ -696,12 +696,14 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "mlx-vlm", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "pillow", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "pymupdf" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "mlx-vlm", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "pillow", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "pymupdf", specifier = ">=2.1" },
 ]
 

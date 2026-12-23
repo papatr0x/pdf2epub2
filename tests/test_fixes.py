@@ -3,6 +3,7 @@
 Run with: uv run python -m unittest discover tests
 """
 
+import re
 import unittest
 from pathlib import Path
 from collections import Counter
@@ -361,6 +362,42 @@ class Tables(unittest.TestCase):
         self.assertEqual(html.count("<th"), 1)
         self.assertIn("a<br/>b", html)
         self.assertIn('class="data grid"', html)
+
+
+class CoverPage(unittest.TestCase):
+    def test_cover_is_as_tall_as_the_page_not_the_window(self):
+        # book F: a cover 100vh tall ran out of the reader's page, shorter by its margins, and
+        # lost its foot, with the authors' names
+        from pdf2epub.epub import CSS, _cover_page
+        rules = re.findall(r"^(?:body|div)\.cover[^{]*\{([^}]*)\}", CSS, re.M)
+        self.assertEqual(len(rules), 3)
+        for rule in rules:
+            self.assertRegex(rule, r"(?<![-\w])height: 100%;")
+            self.assertNotRegex(rule, r"(?<![-\w])height: \d+vh")
+        html = _cover_page({"src": "images/cover.jpg", "w": 802, "h": 903}, "en", "T")
+        self.assertIn('viewBox="0 0 802 903" preserveAspectRatio="xMidYMid meet"', html)
+
+    def test_a_nearly_square_cover_gets_a_books_proportion(self):
+        # book F: a cover of 802 x 903 looked wrong as a book's; its background goes on above
+        # and below, and the cover itself is neither stretched nor cut
+        import tempfile
+        from PIL import Image, ImageChops, ImageStat
+        from pdf2epub.cover import fit_cover
+        path = Path(tempfile.mkdtemp()) / "cover.jpg"
+        art = Image.linear_gradient("L").resize((400, 450)).convert("RGB")
+        art.paste((200, 30, 30), (150, 200, 250, 240))
+        art.save(path, quality=95)
+        self.assertEqual(fit_cover(path, 400, 450), (400, 571))
+        with Image.open(path) as out:
+            self.assertEqual(out.size, (400, 571))
+            diff = ImageChops.difference(out.crop((0, 60, 400, 510)), art)
+            self.assertLess(max(ImageStat.Stat(diff).mean), 3)  # the cover as it was
+            self.assertLess(out.getpixel((200, 5))[0], 60)  # dark above, as its top edge
+            self.assertGreater(out.getpixel((200, 565))[0], 195)  # light below, as its foot
+
+    def test_a_cover_shaped_as_a_books_is_left_alone(self):
+        from pdf2epub.cover import fit_cover
+        self.assertEqual(fit_cover(Path("no such file"), 700, 1000), (700, 1000))
 
 
 if __name__ == "__main__":

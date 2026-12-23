@@ -2,7 +2,7 @@
 
 ## Language and tooling
 - Python >= 3.12, managed with `uv` (`uv add`, `uv run`). No global installs.
-- Runtime dependencies: `pymupdf`, and `mlx-vlm` for the two local models (Apple Silicon
+- Runtime dependencies: `pymupdf`, `pillow` (covers only), and `mlx-vlm` for the two local models (Apple Silicon
   only). Everything else from the standard library (EPUB is written with `zipfile` +
   string templates).
 - The EPUB never embeds fonts nor names a `font-family`: the reader's font is used.
@@ -22,6 +22,7 @@ src/pdf2epub/
   layout.py     # the layout model: each page split into zones (text, formula, picture, table...), cached in layout.json
   frontmatter.py # title/copyright/dedication pages: roles (analyze) and layouts (extract)
   vector.py     # line-art figure regions (clusters of drawings), shared by analyze/extract/validate
+  cover.py      # a cover that is too wide is made as tall as a book's
   review.py     # stage 3: ambiguous cases -> review.md; reads overrides.json
   boundaries.py # paragraph breaks that read as one sentence: settled by the line's measure
   epub.py       # stage 4: document.json -> EPUB 3 (reflowable)

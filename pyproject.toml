@@ -8,6 +8,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "pymupdf>=2.1",
+    "pillow; sys_platform == 'darwin' and platform_machine == 'arm64'",  # the cover's proportion (mlx-vlm brings it)
     "mlx-vlm; sys_platform == 'darwin' and platform_machine == 'arm64'",  # layout model, and the model that decides
 ]
 
